@@ -33,6 +33,9 @@ SWA_SEQS = 4
 SWA_BATCH = 512
 # llama.cpp's built-in sliding-window periods for files without sliding_window_pattern.
 SWA_PATTERNS = {"gpt-oss": 2, "gemma2": 2, "gemma3": 6, "cohere2": 4}
+# Block-sparse attention keeps an index key next to the keys and values of each token. Rows per
+# architecture in llama.cpp: Qwen4 stores the key of the token and the pooled key of its block.
+INDEXER_ROWS = {"qwen4exp": 2}
 # Metadata value types: struct format and size of the fixed-size ones.
 SCALARS = {
     0: ("<B", 1),
@@ -233,6 +236,7 @@ def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
     Full-attention layers cache every token of the context. Sliding-window layers keep only
     ``SWA_SEQS`` windows and a batch, as llama.cpp sizes that cache. Linear-attention layers of
     hybrid models (Qwen3.5) and layers that reuse another layer's cache keep nothing that grows.
+    Qwen4's full layers also cache the keys of their index (``INDEXER_ROWS``).
 
     Args:
         metadata: The file's metadata.
@@ -269,6 +273,9 @@ def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
         interval = int(key("full_attention_interval") or 0)
         shared = int(key("attention.shared_kv_layers") or 0)
         context = key("context_length")
+        index_bytes = (
+            int(key("attention.indexer.key_length") or 0) * INDEXER_ROWS.get(arch, 0) * KV_BYTES
+        )
     except KeyError, TypeError, ValueError, ZeroDivisionError:
         return None
     full_layers = full_bytes = swa_bytes = 0
@@ -287,7 +294,7 @@ def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
         else:
             full_layers += 1
             full_heads = max(full_heads, layer_heads)
-            full_bytes += layer_heads * (k_full + v_full) * KV_BYTES
+            full_bytes += layer_heads * (k_full + v_full) * KV_BYTES + index_bytes
     cells = -(-(window * SWA_SEQS + SWA_BATCH) // 256) * 256 if swa_bytes else 0
     return Shape(
         layers=full_layers,

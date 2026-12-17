@@ -108,7 +108,7 @@ def test_llamacpp_spec_per_vendor():
     settings = Settings(root="/srv/ow", hostname="h")
     base = replace(REQUEST, engine="llamacpp", model_file="Qwen3-8B-Q4_K_M.gguf", gpu_index=1)
     intel = session_spec(replace(base, gpu_vendor="intel"), settings, "k", 7)
-    assert intel["image"] == "ghcr.io/ggml-org/llama.cpp:server-intel-b11382"
+    assert intel["image"] == "ghcr.io/ggml-org/llama.cpp:server-intel-v1.2.0"
     assert intel["command"][:2] == ["--model", "/models/Qwen/Qwen3-0.6B/Qwen3-8B-Q4_K_M.gguf"]
     assert intel["command"][intel["command"].index("--ctx-size") + 1] == "8192"
     assert intel["environment"]["LLAMA_API_KEY"] == "k" and "k" not in intel["command"]
@@ -116,10 +116,10 @@ def test_llamacpp_spec_per_vendor():
     assert intel["devices"] == ["/dev/dri:/dev/dri:rwm"] and intel["device_requests"] == []
     assert intel["name"] == "ow-ai-model" and intel["network"] == "ow-ai"
     nvidia = session_spec(base, settings, "k", 7)
-    assert nvidia["image"].endswith(":server-cuda-b11382")
+    assert nvidia["image"].endswith(":server-cuda-v1.2.0")
     assert nvidia["device_requests"][0]["DeviceIDs"] == ["1"] and nvidia["devices"] == []
     amd = session_spec(replace(base, gpu_vendor="amd"), settings, "k", 7)
-    assert amd["image"].endswith(":server-rocm-b11382")
+    assert amd["image"].endswith(":server-rocm-v1.2.0")
     assert "/dev/kfd:/dev/kfd:rwm" in amd["devices"]
     assert amd["environment"]["HIP_VISIBLE_DEVICES"] == "1"
 
@@ -440,7 +440,7 @@ def test_start_with_llamacpp(service, model_on_disk, gguf_on_disk):
     assert defaults["estimate"].shape.layers == 36
     service.start_ai_session("boss", "Qwen/Qwen3-8B-GGUF", 0, 32768, "ignored")
     image, kwargs = service.ai._client.runs[0]
-    assert image.endswith(":server-rocm-b11382")
+    assert image.endswith(":server-rocm-v1.2.0")
     assert kwargs["command"][1] == "/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
     assert service._model_tools("Qwen/Qwen3-8B-GGUF")
     row = service.db.one("SELECT * FROM ai_sessions ORDER BY id DESC LIMIT 1")

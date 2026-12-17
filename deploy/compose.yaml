@@ -177,7 +177,7 @@ services:
       # LiteLLM's admin pages, for an SSH tunnel only (docs/content/admin/05-ai.md).
       OW_LLM_ADMIN_UI: ${OW_LLM_ADMIN_UI:-false}
       OW_AI_ENGINE: ${OW_AI_ENGINE:-vllm}
-      OW_LLAMACPP_BUILD: ${OW_LLAMACPP_BUILD:-b11382}
+      OW_LLAMACPP_BUILD: ${OW_LLAMACPP_BUILD:-v1.2.0}
       OW_CODE_SERVER_IMAGE: ${OW_CODE_SERVER_IMAGE:-lscr.io/linuxserver/code-server:4.140.0-ls368}
     volumes:
       # Same path inside and outside, so mount sources we give Docker are valid host paths.

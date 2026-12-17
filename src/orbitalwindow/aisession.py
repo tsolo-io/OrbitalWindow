@@ -255,7 +255,7 @@ def llamacpp_image(settings: Settings, vendor: str) -> str:
         vendor: The GPU setting.
 
     Returns:
-        For example ``ghcr.io/ggml-org/llama.cpp:server-intel-b11382``.
+        For example ``ghcr.io/ggml-org/llama.cpp:server-intel-v1.2.0``.
     """
     backend = LLAMACPP_BACKENDS.get(vendor, "vulkan")
     return f"{settings.llamacpp_image}:server-{backend}-{settings.llamacpp_build}"

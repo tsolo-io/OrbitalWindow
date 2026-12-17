@@ -34,7 +34,7 @@ Generation with SYCL: 27 tokens/s for one chat, 57 tokens/s in total for four. N
   allowed on Intel for newer GPUs; llama.cpp also runs on AMD.
 - A llama.cpp session runs `ghcr.io/ggml-org/llama.cpp:server-<backend>-<build>`, with the backend
   from the GPU setting: `cuda`, `intel` (SYCL: much faster than Vulkan on the A770) or `rocm`. The
-  build is pinned (`OW_LLAMACPP_BUILD`, default b11382). It uses the vLLM session's container
+  build is pinned (`OW_LLAMACPP_BUILD`, default b11382 at the time; `v1.2.0` since #96, for Qwen4). It uses the vLLM session's container
   name, network, port, API key (in `LLAMA_API_KEY`, not on the command line) and labels, so the
   chat, the API, the dashboard and the benchmarks work without change.
 - llama.cpp gets the whole context as one KV cache shared by 4 slots (`--parallel 4
