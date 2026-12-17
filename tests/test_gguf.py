@@ -226,3 +226,64 @@ def test_without_a_window_every_layer_is_full():
     """Models without sliding_window keep the plain formula (Qwen3-8B)."""
     shape = gguf.shape_from_metadata(QWEN3_8B)
     assert (shape.layers, shape.swa_bytes, shape.swa_tokens) == (36, 0, 0)
+
+
+def file_with_tensors(tensors: dict[str, int], alignment: int | None = None) -> bytes:
+    """Build a whole GGUF file with tensors of the given sizes (zeros, in the order given).
+
+    Args:
+        tensors: Bytes by tensor name.
+        alignment: ``general.alignment``, or None for the default (32).
+
+    Returns:
+        The bytes.
+    """
+    metadata = {"general.alignment": alignment} if alignment else {}
+    align = alignment or gguf.DEFAULT_ALIGNMENT
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata))
+    for key, value in metadata.items():
+        head += struct.pack("<Q", len(key)) + key.encode() + encode(value)
+    offset, data = 0, b""
+    for name, size in tensors.items():
+        info = struct.pack("<IQIQ", 1, size, 0, offset)  # 1 dimension, its size, type, offset
+        head += struct.pack("<Q", len(name)) + name.encode() + info
+        padded = -(-size // align) * align
+        data += bytes(padded)
+        offset += padded
+    head += bytes(-len(head) % align)
+    return head + data
+
+
+@pytest.mark.parametrize("alignment", [None, 64])
+def test_tensor_sizes_come_from_the_offsets(alignment):
+    """Each tensor ends where the next starts (with padding); the last at the end of the file."""
+    tensors = {"token_embd.weight": 1000, "blk.0.ffn_up_exps.weight": 640, "output.weight": 96}
+    data = file_with_tensors(tensors, alignment)
+    sizes = gguf.read_tensors(data[:40], lambda offset: data[offset : offset + 40], len(data))
+    pad = alignment or gguf.DEFAULT_ALIGNMENT
+    assert sizes == {name: -(-size // pad) * pad for name, size in tensors.items()}
+    assert gguf.read_tensors(file_bytes(QWEN3_8B), None, 100) == {}  # no tensors
+
+
+def test_layout_of_qwen4_q4_k_m():
+    """The sizes of unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_M (December 2026): routed experts, the
+    shared expert, and the n-gram table in the second file, which llama.cpp reads from disk."""
+    sizes = {
+        "blk.0.ffn_gate_exps.weight": 220200960,
+        "blk.0.ffn_up_exps.weight": 220200960,
+        "blk.0.ffn_down_exps.weight": 220200960,
+        "blk.0.ffn_gate_inp_shexp.weight": 4096,
+        "blk.0.ffn_down_shexp.weight": 1376256,
+        "output.weight": 540344320,
+        "per_layer_token_embd.weight": 11520258048,
+    }
+    assert gguf.layout(sizes) == gguf.Layout(3 * 220200960, 11520258048)
+
+
+def test_layout_of_local_split_files(tmp_path):
+    """Both parts of a split model count; an unreadable file gives no layout."""
+    first, second = tmp_path / "m-00001-of-00002.gguf", tmp_path / "m-00002-of-00002.gguf"
+    first.write_bytes(file_with_tensors({"blk.0.ffn_down_exps.weight": 64, "output.weight": 32}))
+    second.write_bytes(file_with_tensors({"blk.1.ffn_up_exps.weight": 128}))
+    assert gguf.layout_of_files([str(first), str(second)]) == gguf.Layout(192, 0)
+    assert gguf.layout_of_files([str(first), str(tmp_path / "missing.gguf")]) is None

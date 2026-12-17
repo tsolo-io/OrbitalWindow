@@ -47,6 +47,9 @@ XE_HPG_NAMES = ("Arc A", "Flex 1")
 XE_HPG_KV_BYTES = int(3.75 * 1024**3)
 # llama.cpp (ADR 0039): requests served at once; they share one KV cache of the session's context.
 LLAMACPP_SLOTS = 4
+# GPU cache for the experts of a MoE model that stay in host memory (--moe-cache-mib). 4 GiB
+# doubled the speed of Qwen4-35B-A3B on an RTX 5080, next to --fit (#95).
+LLAMACPP_MOE_CACHE_MIB = 4096
 # llama.cpp's image per GPU vendor: CUDA, SYCL (Intel's oneAPI; much faster than Vulkan on an
 # Arc A770) and ROCm.
 LLAMACPP_BACKENDS = {"nvidia": "cuda", "intel": "intel", "amd": "rocm"}
@@ -88,6 +91,7 @@ class SessionRequest:
     xe_hpg: bool = False  # Intel Arc A-series or Flex: see XE_HPG_NAMES
     engine: str = "vllm"  # vllm | llamacpp
     model_file: str = ""  # llama.cpp: the GGUF file in the model folder
+    moe_cache_mib: int = 0  # llama.cpp: GPU cache for experts kept in host memory; 0: none
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -303,13 +307,14 @@ def llamacpp_spec(
             str(PORT),
             "--ctx-size",
             str(request.context),
-            "--n-gpu-layers",
-            "999",
+            # No --n-gpu-layers: llama.cpp's --fit (on by default) puts as much as fits on the
+            # GPU and keeps the experts of a large MoE model in host memory (#97).
             "--parallel",
             str(LLAMACPP_SLOTS),
             "--kv-unified",
             "--jinja",  # the model's own chat template: tool calls and thinking
             "--no-webui",
+            *(["--moe-cache-mib", str(request.moe_cache_mib)] if request.moe_cache_mib else []),
         ],
         "name": CONTAINER,
         "hostname": CONTAINER,

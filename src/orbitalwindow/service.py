@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -30,6 +31,7 @@ from . import ssh as ssh_mod
 from . import terminal as terminal_mod
 from . import users as users_mod
 from .aisession import (
+    LLAMACPP_MOE_CACHE_MIB,
     MIN_CONTEXT,
     XE_HPG_KV_BYTES,
     AiSessions,
@@ -67,7 +69,7 @@ from .files import FileManagers, files_container_name
 from .fim import FimSupport
 from .gateway import Gateway, GatewayError, new_key, session_model
 from .hostops import HostOps
-from .hoststats import NodeExporter
+from .hoststats import NodeExporter, NodeExporterError
 from .metrics import ContainerMetrics, GpuMetrics, GpuStat, Usage
 from .models import HubClient, LocalModel, ModelLibrary, RepoInfo, Space
 from .reconcile import reconcile
@@ -87,6 +89,7 @@ DEFAULT_SETTINGS = {
 }
 GPU_VENDORS = tuple(v.value for v in GpuVendor)
 AI_ENGINES = ("vllm", "llamacpp")
+HOST_FREE_SECONDS = 10  # how long the host memory reading of the fit check is kept
 # GPU vendors each AI engine runs on. vLLM's Intel image hangs Arc A-series GPUs on long
 # contexts (ADR 0038), so Intel hosts should use llama.cpp; it is allowed for newer Intel GPUs.
 ENGINE_VENDORS = {"vllm": ("nvidia", "intel"), "llamacpp": ("nvidia", "intel", "amd")}
@@ -142,6 +145,7 @@ class Service:
             settings.gpu_stats_url, vendor=lambda: self.desktops.gpu_vendor().value
         )
         self.node_exporter = NodeExporter(settings.node_exporter_url)
+        self._host_free: tuple[float, float | None] = (-HOST_FREE_SECONDS - 1, None)
         self.models = ModelLibrary(settings.models_dir)
         self.hub = HubClient()
         self.llmfit = LlmFit(client, settings.llmfit_image)
@@ -904,6 +908,23 @@ class Service:
             best.name, float(best.mem_total), float(best.mem_total - best.mem_used), limit
         )
 
+    def host_free(self) -> float | None:
+        """Return the host memory available now, for experts that don't fit on the GPU.
+
+        Read again at most every ``HOST_FREE_SECONDS``: the model list checks every model.
+
+        Returns:
+            Bytes, or None when node-exporter can't tell.
+        """
+        now = time.monotonic()
+        if now - self._host_free[0] > HOST_FREE_SECONDS:
+            try:
+                free = self.node_exporter.read().mem_available
+            except NodeExporterError:
+                free = None
+            self._host_free = (now, free)
+        return self._host_free[1]
+
     def fit_for_download(
         self, info: RepoInfo, gguf: str = ""
     ) -> tuple[fit_mod.Estimate, fit_mod.Verdict]:
@@ -918,16 +939,24 @@ class Service:
         """
         if gguf:
             chosen = info.gguf_model(gguf)
-            shape = self.hub.gguf_shape(info.repo, info.revision, chosen.name, self.hf_token())
-            estimate = fit_mod.estimate(chosen.bytes, None, shape=shape, engine="llamacpp")
+            token = self.hf_token()
+            shape = self.hub.gguf_shape(info.repo, info.revision, chosen.name, token)
+            sizes = dict(info.files)
+            parts = [(name, sizes.get(name, 0)) for name in chosen.files]
+            layout = self.hub.gguf_layout(info.repo, info.revision, parts, token)
+            estimate = fit_mod.estimate(
+                chosen.bytes,
+                None,
+                shape=shape,
+                engine="llamacpp",
+                experts=layout.experts if layout else 0,
+                lazy=layout.lazy if layout else 0,
+            )
         else:
             weights = sum(size for path, size in info.files if path.endswith(".safetensors"))
             config = self.hub.config(info.repo, info.revision, self.hf_token())
             estimate = fit_mod.estimate(weights, config)
-        verdict = fit_mod.verdict(
-            estimate.total, self.model_gpu(), estimate.kv_cache, estimate.share
-        )
-        return estimate, verdict
+        return estimate, fit_mod.check(estimate, self.model_gpu(), self.host_free())
 
     def _uses_gguf(self, model: LocalModel) -> bool:
         """Tell whether a model runs from its GGUF file (llama.cpp) rather than safetensors.
@@ -957,7 +986,16 @@ class Service:
         found = model.gguf if self._uses_gguf(model) else None
         if found is not None:
             shape = gguf_mod.shape_of_file(str(model.path / found.name))
-            return fit_mod.estimate(found.bytes, None, context, shape, "llamacpp")
+            layout = gguf_mod.layout_of_files([str(model.path / name) for name in found.files])
+            return fit_mod.estimate(
+                found.bytes,
+                None,
+                context,
+                shape,
+                "llamacpp",
+                layout.experts if layout else 0,
+                layout.lazy if layout else 0,
+            )
         return fit_mod.estimate(model.weights, model.config(), context)
 
     def fit_for_local(self, model: LocalModel) -> tuple[fit_mod.Estimate, fit_mod.Verdict]:
@@ -970,10 +1008,7 @@ class Service:
             The memory estimate and the verdict for the GPU.
         """
         estimate = self._estimate(model)
-        verdict = fit_mod.verdict(
-            estimate.total, self.model_gpu(), estimate.kv_cache, estimate.share
-        )
-        return estimate, verdict
+        return estimate, fit_mod.check(estimate, self.model_gpu(), self.host_free())
 
     def ai_engine(self) -> str:
         """Return the AI engine setting.
@@ -1113,7 +1148,7 @@ class Service:
             "max_context": estimate.shape.max_context if estimate.shape else None,
             "gpu_share": share,
             "estimate": estimate,
-            "verdict": fit_mod.verdict(estimate.total, gpu, estimate.kv_cache, estimate.share),
+            "verdict": fit_mod.check(estimate, gpu, self.host_free()),
             "short_for_coding": estimate.context < fit_mod.CODING_CONTEXT,
         }
 
@@ -1277,6 +1312,7 @@ class Service:
             xe_hpg,
             engine,
             found.name if found and engine == "llamacpp" else "",
+            self._moe_cache(model, tokens, gpu.mem_total) if engine == "llamacpp" else 0,
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -1288,6 +1324,23 @@ class Service:
             f"engine={engine} gpu={index} context={tokens} share={share}",
         )
         return session_id
+
+    def _moe_cache(self, model: LocalModel, context: int, gpu_bytes: float) -> int:
+        """Return the GPU cache for the experts that stay in host memory, in MiB.
+
+        With experts in host memory, a cache of the most used ones on the GPU doubled the speed
+        of Qwen4-35B-A3B on an RTX 5080 (#95). Without, the cache only takes GPU memory.
+
+        Args:
+            model: The downloaded model.
+            context: The session's context length.
+            gpu_bytes: Total memory of the GPU.
+
+        Returns:
+            ``aisession.LLAMACPP_MOE_CACHE_MIB``, or 0 when everything fits on the GPU.
+        """
+        _, in_ram = self._estimate(model, context).placement(gpu_bytes)
+        return LLAMACPP_MOE_CACHE_MIB if in_ram else 0
 
     def stop_ai_session(self, actor: str) -> None:
         """Stop the AI session (frees the GPU memory).

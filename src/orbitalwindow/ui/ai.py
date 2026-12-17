@@ -48,10 +48,13 @@ BENCH_PHASES = {
     "evaluating": "testing the answers",
     "cancelling": "cancelling",
 }
-FIT_COLORS = "{fits: 'positive', busy: 'orange', tight: 'orange', 'too-big': 'negative'}"
+FIT_COLORS = (
+    "{fits: 'positive', busy: 'orange', host: 'orange', tight: 'orange', 'too-big': 'negative'}"
+)
 FIT_LABELS = {
     "fits": "fits",
     "busy": "fits (GPU busy)",
+    "host": "fits with host memory",
     "tight": "tight",
     "too-big": "too big",
     "unknown": "unknown",
@@ -83,6 +86,15 @@ def fit_details(estimate: Estimate, verdict: Verdict, gpu: Gpu | None) -> None:
         parts += f" + cache {gb(estimate.kv_cache)} for {estimate.context:,} tokens"
     parts += f" + overhead {gb(estimate.overhead)}"
     ui.label(f"GPU memory needed: about {gb(estimate.total)} ({parts})")
+    if estimate.experts:
+        ui.label(
+            f"{gb(estimate.experts)} of the weights are experts, which llama.cpp keeps in host "
+            "memory when the rest does not fit on the GPU (slower)."
+        ).classes("text-caption text-grey-7")
+    if estimate.lazy:
+        ui.label(
+            f"Not counted: {gb(estimate.lazy)} that llama.cpp reads from disk when needed."
+        ).classes("text-caption text-grey-7")
     colors = {"fits": "text-positive", "too-big": "text-negative"}
     color = colors.get(verdict.level, "text-orange-9")
     ui.label(verdict.text).classes(color)
@@ -92,6 +104,8 @@ def fit_details(estimate: Estimate, verdict: Verdict, gpu: Gpu | None) -> None:
         ).classes("text-caption text-grey-7")
     elif gpu:
         longest = estimate.max_context(gpu.total, gpu.kv_limit)
+        if estimate.experts and (longest or 0) < CODING_CONTEXT:
+            longest = estimate.max_context(gpu.total, gpu.kv_limit, host=True)
         if longest:
             ui.label(f"Longest context that fits: {longest:,} tokens.").classes(
                 "text-caption text-grey-7"

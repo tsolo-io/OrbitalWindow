@@ -232,7 +232,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
         defaults = await run.io_bound(
             svc.session_defaults, model_in.value, int(context_in.value or SUGGESTED_CONTEXT)
         )
-        if defaults["verdict"].level in ("busy", "tight", "too-big"):
+        if defaults["verdict"].level in ("busy", "host", "tight", "too-big"):
             with ui.dialog() as dialog, ui.card():
                 ui.label("Start anyway?").classes("text-h6")
                 ui.label(defaults["verdict"].text)

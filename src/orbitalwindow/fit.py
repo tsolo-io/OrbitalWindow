@@ -7,8 +7,11 @@
 Needed memory = weights (the safetensors or GGUF files, loaded as they are) + KV cache for the
 context length + overhead (vLLM: CUDA context, activations, CUDA graphs; llama.cpp: compute
 buffers). vLLM uses at most ``GPU_SHARE`` of a GPU by default, so a model "fits" when the total is
-within that share. Full-attention layers cache every token of the context; sliding-window layers
-only their window (#60); linear-attention layers of hybrid models nothing that grows.
+within that share. With llama.cpp, the routed experts of a MoE model can stay in host memory
+when the rest does not fit (llama.cpp's ``--fit`` places them), and very large tensors are read
+from disk when needed (#97). Full-attention layers cache every token of the context;
+sliding-window layers only their window (#60); linear-attention layers of hybrid models nothing
+that grows.
 """
 
 from dataclasses import dataclass
@@ -30,6 +33,8 @@ LLAMACPP_OVERHEAD_BYTES = 0.5e9
 VLLM_SEQS = 16
 DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 GIB = 1024**3  # GPU memory is shown in binary units, as nvidia-smi and the admin page do
+# Host memory that experts in host memory must leave free, for the desktops and the services.
+HOST_MARGIN_BYTES = 8 * GIB
 
 
 @dataclass(frozen=True)
@@ -119,22 +124,51 @@ class Estimate:
     context: int
     shape: Shape | None
     share: float = GPU_SHARE  # of the GPU the engine may use
+    experts: float = 0.0  # part of ``weights``: routed experts that can stay in host memory
+    lazy: float = 0.0  # not in ``weights``: tensors that llama.cpp reads from disk when needed
 
     @property
     def total(self) -> float:
-        """Return the GPU memory needed.
+        """Return the memory needed with everything on the GPU.
 
         Returns:
             Bytes; without a known shape, weights and overhead only.
         """
         return self.weights + (self.kv_cache or 0) + self.overhead
 
-    def max_context(self, gpu_bytes: float, kv_limit: float | None = None) -> int | None:
+    @property
+    def minimum(self) -> float:
+        """Return the GPU memory needed with all the routed experts in host memory.
+
+        Returns:
+            Bytes.
+        """
+        return self.total - self.experts
+
+    def placement(self, gpu_bytes: float) -> tuple[float, float]:
+        """Return where the model goes: as much as fits on the GPU, the experts that don't in RAM.
+
+        Args:
+            gpu_bytes: Total memory of the GPU.
+
+        Returns:
+            Bytes on the GPU and bytes in host memory.
+        """
+        room = gpu_bytes * self.share
+        if self.total <= room or not self.experts:
+            return self.total, 0.0
+        host = min(self.total - max(room, self.minimum), self.experts)
+        return self.total - host, host
+
+    def max_context(
+        self, gpu_bytes: float, kv_limit: float | None = None, host: bool = False
+    ) -> int | None:
         """Return the longest context whose KV cache fits next to the weights.
 
         Args:
             gpu_bytes: Total memory of the GPU.
             kv_limit: Largest KV cache the GPU can hold, or None for no limit.
+            host: True to count the routed experts as in host memory.
 
         Returns:
             Tokens (capped at the model's maximum), 0 if not even the weights fit, or None
@@ -142,7 +176,8 @@ class Estimate:
         """
         if self.shape is None:
             return None
-        room = gpu_bytes * self.share - self.weights - self.overhead
+        weights = self.weights - self.experts if host else self.weights
+        room = gpu_bytes * self.share - weights - self.overhead
         if kv_limit:
             room = min(room, kv_limit)
         room -= self.shape.swa_bytes * self.shape.swa_tokens  # the windows, whatever the context
@@ -159,6 +194,8 @@ def estimate(
     context: int = DEFAULT_CONTEXT,
     shape: Shape | None = None,
     engine: str = "vllm",
+    experts: float = 0.0,
+    lazy: float = 0.0,
 ) -> Estimate:
     """Estimate the GPU memory for serving a model.
 
@@ -168,6 +205,8 @@ def estimate(
         context: Context length to plan the KV cache for (capped at the model's maximum).
         shape: The attention shape when there is no ``config.json`` (a GGUF file's metadata).
         engine: ``vllm`` or ``llamacpp``; their overhead differs.
+        experts: llama.cpp: bytes of routed experts (part of ``weights``).
+        lazy: llama.cpp: bytes read from disk when needed (part of ``weights``, left out).
 
     Returns:
         The estimate.
@@ -178,8 +217,8 @@ def estimate(
     kv_cache = shape.kv_cache(context) if shape else None
     if engine == "llamacpp":
         overhead, share = LLAMACPP_OVERHEAD_BYTES, LLAMACPP_SHARE
-    else:
-        overhead, share = OVERHEAD_BYTES + OVERHEAD_SHARE * weights, GPU_SHARE
+        return Estimate(weights - lazy, kv_cache, overhead, context, shape, share, experts, lazy)
+    overhead, share = OVERHEAD_BYTES + OVERHEAD_SHARE * weights, GPU_SHARE
     return Estimate(weights, kv_cache, overhead, context, shape, share)
 
 
@@ -189,8 +228,9 @@ def suggest_context(
     """Return the context a session should start with.
 
     ``SUGGESTED_CONTEXT``, or less when the model allows less, the cache would not fit in
-    ``GPU_SHARE`` of the GPU next to the weights, or the cache would be larger than the GPU's
-    limit. Rounded down to whole thousands (1,024).
+    ``GPU_SHARE`` of the GPU next to the weights (next to the weights without the routed experts,
+    when the context would otherwise be shorter than coding tools need), or the cache would be
+    larger than the GPU's limit. Rounded down to whole thousands (1,024).
 
     Args:
         estimate: The model's estimate (its shape gives the cache per token and the maximum).
@@ -207,6 +247,8 @@ def suggest_context(
         tokens = min(tokens, estimate.shape.max_context)
     if gpu_total:
         longest = estimate.max_context(gpu_total, kv_limit) or 0
+        if longest < CODING_CONTEXT and estimate.experts:
+            longest = estimate.max_context(gpu_total, kv_limit, host=True) or 0
         if longest < 1024:
             return min(DEFAULT_CONTEXT, tokens)
         tokens = min(tokens, longest // 1024 * 1024)
@@ -223,7 +265,7 @@ class Gpu:
 
 @dataclass(frozen=True)
 class Verdict:
-    level: str  # fits | busy | tight | too-big | unknown
+    level: str  # fits | busy | host | tight | too-big | unknown
     text: str
 
 
@@ -264,3 +306,34 @@ def verdict(
             "A shorter context may help.",
         )
     return Verdict("too-big", f"Too big for the {gpu.name} ({gpu.total / GIB:.0f} GB).")
+
+
+def check(estimate: Estimate, gpu: Gpu | None, host_free: float | None = None) -> Verdict:
+    """Compare an estimate with a GPU, and with host memory for experts that don't fit (#97).
+
+    Args:
+        estimate: The model's estimate.
+        gpu: The GPU to run it on, or None if there is no GPU information.
+        host_free: Host memory available now, or None when unknown.
+
+    Returns:
+        The level and a short explanation; ``host`` when the model fits only with a part of its
+        experts in host memory, which is slower.
+    """
+    result = verdict(estimate.total, gpu, estimate.kv_cache, estimate.share)
+    if gpu is None or result.level not in ("tight", "too-big") or not estimate.experts:
+        return result
+    if estimate.minimum > gpu.total * estimate.share:
+        return result
+    on_gpu, in_ram = estimate.placement(gpu.total)
+    if host_free is not None and in_ram > host_free - HOST_MARGIN_BYTES:
+        return Verdict(
+            "too-big",
+            f"Too big: {in_ram / GIB:.1f} GB of experts must go in host memory, but only "
+            f"{max(host_free - HOST_MARGIN_BYTES, 0) / GIB:.1f} GB can be used now.",
+        )
+    return Verdict(
+        "host",
+        f"Fits with host memory, slower: {on_gpu / GIB:.1f} GB on the {gpu.name}, "
+        f"{in_ram / GIB:.1f} GB of experts in host memory.",
+    )
