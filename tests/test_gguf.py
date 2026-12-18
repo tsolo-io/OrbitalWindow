@@ -109,6 +109,26 @@ def test_hybrid_models_count_only_full_attention_layers():
     assert shape.layers == 8 and shape.kv_per_token == 2 * 8 * 4 * 256 * 2
 
 
+def test_qwen4_counts_the_index_of_its_sparse_attention():
+    """Qwen4-35B-A3B: 10 of 41 layers have a KV cache, and each also caches 2 index keys."""
+    metadata = {
+        "general.architecture": "qwen4exp",
+        "qwen4exp.block_count": 41,  # 40 layers and the prediction layer
+        "qwen4exp.context_length": 1048576,
+        "qwen4exp.embedding_length": 2048,
+        "qwen4exp.attention.head_count": 16,
+        "qwen4exp.attention.head_count_kv": 2,
+        "qwen4exp.attention.key_length": 256,
+        "qwen4exp.attention.value_length": 256,
+        "qwen4exp.full_attention_interval": 4,
+        "qwen4exp.attention.indexer.head_count": 4,
+        "qwen4exp.attention.indexer.key_length": 128,
+    }
+    shape = gguf.shape_from_metadata(metadata)
+    assert shape.layers == 10
+    assert shape.kv_per_token == 10 * (2 * (256 + 256) + 2 * 128) * 2
+
+
 def test_errors():
     """Other files and cut-off metadata raise GgufError; missing keys give no shape."""
     with pytest.raises(gguf.GgufError, match="not a GGUF"):
