@@ -95,7 +95,9 @@ To pull newer images of the same version only (for example with `OW_VERSION=main
 On a development checkout, `git pull && make update` rebuilds the images from source instead. Database changes are applied automatically
 at start. Running desktops keep running; the web pages are unavailable for under a minute while the
 service restarts. `make start` applies changes to `.env`. (`make restart` stops the
-whole stack first, which interrupts every service; it is rarely needed.)
+whole stack first, which interrupts every service; it is rarely needed.) `make stop` also stops
+the containers that OrbitalWindow made itself: the desktops, the AI session, the LLM gateway and
+the chat. Their data stays.
 
 When a release changes the desktop base image (`deploy/image/`), for example to add tmux for the
 browser terminal, rebuild the desktops (**Desktops → Rebuild**). Users get the new image at their

@@ -7,7 +7,8 @@
 #   make init              create .env from .env.example (then edit it)
 #   make start             start the stack (published images, OW_VERSION from .env)
 #   make update            pull newer images for OW_VERSION and recreate what changed
-#   make stop / restart    stop and remove the stack / stop and start (data under OW_ROOT is kept)
+#   make stop / restart    stop and remove the stack, and stop the containers OrbitalWindow made
+#                          (desktops, AI, chat) / stop and start (data under OW_ROOT is kept)
 #   make logs / status     follow the service log / show the containers
 #   make install-conda     install the shared Python science environment (python-science add-on)
 #   make install-matlab    install the shared MATLAB (matlab add-on)
@@ -64,8 +65,14 @@ update: .env db-password ## Pull newer images for OW_VERSION and recreate what c
 	$(if $(DEV),,$(COMPOSE) pull)
 	$(COMPOSE) up -d $(if $(DEV),--build)
 
-stop: .env ## Stop and remove the stack (data under OW_ROOT is kept)
+# OrbitalWindow makes some containers itself (desktops, the AI session, the gateway, the chat and
+# helpers). They have the label ow.managed=true, and compose does not know them (#109). They stop
+# after the service, so that it cannot start them again. They are stopped, not removed: after
+# `make start`, the service finds them as it finds containers after a reboot of the server.
+stop: .env ## Stop and remove the stack, and stop the containers OrbitalWindow made (data under OW_ROOT is kept)
 	$(COMPOSE) down
+	@ids=$$(docker ps -q --filter label=ow.managed=true); \
+	  if [ -n "$$ids" ]; then echo "Stopping the containers OrbitalWindow made"; docker stop $$ids >/dev/null; fi
 
 restart: stop start ## Stop and start the whole stack (interrupts every service)
 
