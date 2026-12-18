@@ -411,3 +411,28 @@ def test_fit_for_download_reads_the_layout_with_the_gguf_file_sizes(service, mon
     assert seen["files"] == list(zip(names, model.sizes, strict=True))
     assert estimate.weights == pytest.approx(22.04 * gib, rel=1e-3)
     assert verdict.level == "fits"
+
+
+def test_the_moe_cache_pushes_more_experts_into_host_memory():
+    """--fit keeps the GPU full, so the 4 GiB expert cache moves 4 GiB more experts to RAM (#97).
+
+    On amdai, Q8_0 at 64K took about 4 GiB more RAM with --moe-cache-mib 4096 than without.
+    """
+    from test_gguf import QWEN3_8B
+
+    from orbitalwindow import aisession, gguf
+
+    gib = fit.GIB
+    assert fit.LLAMACPP_MOE_CACHE_BYTES == aisession.LLAMACPP_MOE_CACHE_MIB * 1024**2
+    shape = gguf.shape_from_metadata(QWEN3_8B)
+    q8 = fit.estimate(55.88 * gib, None, 4096, shape, "llamacpp", 32.67 * gib, 20.27 * gib)
+    r9700 = 31.9 * gib
+    _, without = q8.placement(r9700)
+    on_gpu, with_cache = q8.placement(r9700, fit.LLAMACPP_MOE_CACHE_BYTES)
+    assert with_cache == pytest.approx(without + fit.LLAMACPP_MOE_CACHE_BYTES)
+    assert on_gpu + with_cache == pytest.approx(q8.total)
+    assert q8.placement(r9700, 100 * gib)[1] == pytest.approx(q8.experts)  # never more than all
+    q4 = fit.estimate(32.77 * gib, None, 4096, shape, "llamacpp", 19.28 * gib, 10.73 * gib)
+    assert q4.placement(r9700, fit.LLAMACPP_MOE_CACHE_BYTES) == (q4.total, 0)  # fits: no cache
+    text = fit.check(q8, fit.Gpu("R9700", r9700, r9700), 50 * gib).text
+    assert f"{with_cache / gib:.1f} GB of experts in host memory" in text

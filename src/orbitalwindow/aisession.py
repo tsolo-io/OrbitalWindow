@@ -48,7 +48,8 @@ XE_HPG_KV_BYTES = int(3.75 * 1024**3)
 # llama.cpp (ADR 0039): requests served at once; they share one KV cache of the session's context.
 LLAMACPP_SLOTS = 4
 # GPU cache for the experts of a MoE model that stay in host memory (--moe-cache-mib). 4 GiB
-# doubled the speed of Qwen4-35B-A3B on an RTX 5080, next to --fit (#95).
+# doubled the speed of Qwen4-35B-A3B on an RTX 5080, next to --fit (#95), and gave 39 % more with
+# 10 users on an R9700 with ROCm (#97). fit.LLAMACPP_MOE_CACHE_BYTES must be the same size.
 LLAMACPP_MOE_CACHE_MIB = 4096
 # llama.cpp's image per GPU vendor: CUDA, SYCL (Intel's oneAPI; much faster than Vulkan on an
 # Arc A770) and ROCm.
@@ -322,7 +323,14 @@ def llamacpp_spec(
             "--kv-unified",
             "--jinja",  # the model's own chat template: tool calls and thinking
             "--no-webui",
-            *(["--moe-cache-mib", str(request.moe_cache_mib)] if request.moe_cache_mib else []),
+            # Experts in host memory: the cache, and no mmap. llama.cpp recommends --load-mode none
+            # when tensors go to the CPU; it was 4 % faster with 10 users, and the RAM it takes
+            # then shows as used memory, which the host memory check sees (#97).
+            *(
+                ["--moe-cache-mib", str(request.moe_cache_mib), "--load-mode", "none"]
+                if request.moe_cache_mib
+                else []
+            ),
         ],
         "name": CONTAINER,
         "hostname": CONTAINER,

@@ -133,6 +133,8 @@ def test_llamacpp_spec_per_vendor():
     assert "HIP_VISIBLE_DEVICES" not in vulkan["environment"]
     cached = session_spec(replace(base, moe_cache_mib=4096), settings, "k", 7)["command"]
     assert cached[cached.index("--moe-cache-mib") + 1] == "4096"
+    assert cached[cached.index("--load-mode") + 1] == "none"  # no mmap with experts on the CPU
+    assert "--load-mode" not in vulkan["command"]
 
 
 def test_spec_public_session_routes_v1():
@@ -455,6 +457,7 @@ def test_start_with_llamacpp(service, model_on_disk, gguf_on_disk):
     assert kwargs["command"][1] == "/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M.gguf"
     assert "--n-gpu-layers" not in kwargs["command"]  # --fit places the layers (#97)
     assert "--moe-cache-mib" not in kwargs["command"]  # not a MoE model
+    assert "--load-mode" not in kwargs["command"]
     assert service._model_tools("Qwen/Qwen3-8B-GGUF")
     row = service.db.one("SELECT * FROM ai_sessions ORDER BY id DESC LIMIT 1")
     assert row["gpu_share"] == 0

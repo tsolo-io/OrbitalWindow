@@ -110,7 +110,7 @@ def fit_details(estimate: Estimate, verdict: Verdict, gpu: Gpu | None) -> None:
             ui.label(f"Longest context that fits: {longest:,} tokens.").classes(
                 "text-caption text-grey-7"
             )
-        if longest is not None and longest < CODING_CONTEXT:
+        if longest and longest < CODING_CONTEXT:  # 0: nothing fits, and the verdict says so
             ui.label(
                 f"Too short for coding tools such as OpenCode (they need {CODING_CONTEXT:,})."
             ).classes("text-caption text-orange-9")
