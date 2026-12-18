@@ -237,12 +237,11 @@ class Gateway:
         network = aisession.ensure_network(self._client)
         container = self._container()
         if container is not None:
-            if container.labels.get(LABEL_SPEC) == spec["labels"][LABEL_SPEC]:
-                if container.status != "running":
-                    container.start()
+            if container.labels.get(LABEL_SPEC) != spec["labels"][LABEL_SPEC]:
+                container.remove(force=True)
+            elif container.status == "running" or aisession.restart(container):
                 aisession.join_network(network, self._members())
                 return
-            container.remove(force=True)
         self._settings_applied = False
         image = spec.pop("image")
         try:

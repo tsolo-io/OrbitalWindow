@@ -373,6 +373,28 @@ def ensure_network(client: docker.DockerClient) -> Any:
     )
 
 
+def restart(container: Any) -> bool:
+    """Start a stopped container again; remove it when Docker cannot start it (#106).
+
+    A container keeps the ids of its networks. When a network was created again (for example
+    ``ow-db`` after ``make update``), Docker refuses to start the container ("network ... not
+    found"), and starting it again on each round never helps.
+
+    Args:
+        container: The stopped container.
+
+    Returns:
+        True when it runs, False when it was removed and must be created again.
+    """
+    try:
+        container.start()
+    except docker.errors.APIError as exc:
+        log.warning("cannot start %s (%s); creating it again", container.name, exc)
+        container.remove(force=True)
+        return False
+    return True
+
+
 def join_network(network: Any, containers: tuple[str, ...]) -> None:
     """Connect containers to a network, skipping those already on it or not here.
 
