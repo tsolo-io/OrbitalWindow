@@ -226,12 +226,11 @@ class Chat:
         database_url = pg.program_url(self._settings, DB_NAME)
         spec = chat_spec(self._settings, api_key, self.secret_key(), hostname, tools, database_url)
         if container is not None:
-            if container.labels.get(LABEL_SPEC) == spec["labels"][LABEL_SPEC]:
-                if container.status != "running":
-                    container.start()
+            if container.labels.get(LABEL_SPEC) != spec["labels"][LABEL_SPEC]:
+                container.remove(force=True)
+            elif container.status == "running" or aisession.restart(container):
                 self._connect_members()
                 return
-            container.remove(force=True)
         self._settings.chat_data_dir.mkdir(parents=True, exist_ok=True)
         image = spec.pop("image")
         try:

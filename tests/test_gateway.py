@@ -264,6 +264,34 @@ def test_ensure_starts_the_gateway_on_both_networks(tmp_path, monkeypatch):
     assert "create" not in client.events
 
 
+def test_ensure_creates_the_gateway_again_when_it_cannot_start(tmp_path, monkeypatch):
+    """A stopped gateway whose network was created again is made again, not started forever (#106).
+
+    Docker keeps the old network id in the container, and refuses to start it.
+    """
+    monkeypatch.setattr(gw.pg, "ensure_database", lambda *args: None)
+    client = FakeDocker()
+    gateway = Gateway(client, Settings(root=tmp_path))
+    gateway.ensure()
+    old = client.current
+    old.status = "exited"
+    old.name = "ow-llm-gateway"
+
+    def refuse():
+        raise docker.errors.APIError("network dc32e774 not found")
+
+    old.start = refuse
+    old.remove = lambda force: client.events.append("remove")
+    client.events.clear()
+    gateway.ensure()
+    assert client.events == ["remove", "create", "db", "start", "ai:ow-traefik", "ai:orbitalwindow"]
+    assert client.current is not old
+    client.current.status = "exited"  # stopped, but it can start: started, not made again
+    client.events.clear()
+    gateway.ensure()
+    assert client.events == ["start", "ai:ow-traefik", "ai:orbitalwindow"]
+
+
 def test_log_retention_is_set_once_per_start(litellm):
     """The gateway keeps per-request logs for 90 days; the setting is sent once per start."""
     fake, gateway = litellm
