@@ -38,6 +38,10 @@ OrbitalWindow must choose the roles itself:
 | 3–4 | 3 | 1 |
 | 5–6 | 5 | 2 |
 
+**Decision:** a customer with one or two nodes does not need a third device. OrbitalWindow tells the admin
+about the risk (for example on the **Add node** page), and the admin accepts it. This can be correct, for
+example for a research station.
+
 ## How the parts map
 | Now (Docker) | On K0s |
 |---|---|
@@ -53,13 +57,21 @@ OrbitalWindow must choose the roles itself:
 
 ## The important points
 - **GPUs.** The NVIDIA and AMD device plugins give a whole GPU to one pod. Today all desktops share all
-  GPUs. NVIDIA time-slicing can share a GPU, but without separate memory: one user can use all of it, as
-  today. Sharing on AMD and Intel must be tested. One model over the GPUs of several nodes is out of scope.
+  GPUs. **Decision:** GPUs are shared most of the time, so sharing is the default and the test must show
+  that it works. NVIDIA time-slicing can share a GPU, but without separate memory: one user can use all of
+  it, as today. Sharing on AMD and Intel must be tested. A GPU for one user alone is a useful option, but
+  not the default. One model over the GPUs of several nodes is out of scope.
 - **Storage.** A home folder on the disk of one node ties the user to that node. To let a desktop start on
-  any node, the homes must be on external storage, through a CSI driver (NFS, iSCSI or Ceph). Models are
-  large and only read, so keep a copy on each node.
+  any node, the homes must be on external storage. **Decision:** the customers have Ceph or S3.
+  - **Ceph:** the Ceph CSI driver gives volumes for the homes (CephFS, or RBD for one pod at a time).
+  - **S3** is object storage, and a home folder needs a normal file system. S3 is good for backups, for
+    the model files, and for data that a program reads through S3. To put homes on S3 we need a file
+    system on top of it, which is slow for many small files. This must be tested before we promise it.
+
+  Models are large and only read, so keep a copy on each node (from S3, where there is one).
 - **VMs and containers as desktops.** Both are possible. Containers stay the default: they start fast and can
-  share a GPU. [KubeVirt](https://kubevirt.io/) adds VMs, for example for Windows. A VM gets a *whole* GPU
+  share a GPU. [KubeVirt](https://kubevirt.io/) adds VMs. **Decision:** VM desktops are for both
+  Windows and stronger isolation, so KubeVirt is needed. A VM gets a *whole* GPU
   (PCI passthrough), and no container can use that GPU at the same time.
 - **MATLAB licences.** They need a fixed MAC address for each user. Kubernetes does not offer this in its
   normal network, so this can stop the project. Test it early.
@@ -99,14 +111,19 @@ On two or three servers, without changes to the product:
    AMD node.
 3. Run llama.cpp with a model on the other node.
 4. Test a fixed MAC address with a MATLAB licence.
-5. Put a home folder on external storage, and start the desktop on another node.
+5. Put a home folder on Ceph, and start the desktop on another node. Try a home on S3 too.
 6. Start a VM desktop with KubeVirt.
 
 Steps 2 and 4 decide. If they work, write an ADR and a plan to replace the Docker code step by step.
 
 ## Questions
-1. Which external storage do customers have: iSCSI, NFS, Ceph or S3? (The ticket says "OSI storage".)
-2. Must a customer with **two** nodes keep working when one fails? Then we need a small third device.
-3. Are VM desktops for Windows, or for stronger isolation?
-4. May one user have a GPU alone, or must GPUs always be shared?
+Answered by Martin (2026-12-18), and used in the text above:
+
+1. External storage: **Ceph or S3**.
+2. Two nodes: **no** third device is needed. Users with one or two nodes are told the risk.
+3. VM desktops: **both** Windows and stronger isolation.
+4. GPUs: **mostly shared**. A GPU for one user alone can be useful.
+
+Still open:
+
 5. Which servers can be used for the test?
