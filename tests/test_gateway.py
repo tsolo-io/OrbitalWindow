@@ -22,7 +22,7 @@ class FakeLiteLLM:
 
     def __init__(self):
         """Start without keys or models."""
-        self.keys, self.models, self.calls = {}, {}, []
+        self.keys, self.models, self.calls, self.urls = {}, {}, [], []
         self.general_settings, self.days, self.logs, self.queries = {}, [], [], []
 
     def __call__(self, request):
@@ -38,6 +38,7 @@ class FakeLiteLLM:
         body = json.loads(request.content) if request.content else {}
         path = request.url.path
         self.calls.append(path)
+        self.urls.append(str(request.url))
         if path == "/key/generate":
             if body["key"] in self.keys:
                 return httpx2.Response(400, json={"error": "duplicate"})
@@ -55,6 +56,9 @@ class FakeLiteLLM:
         if path == "/key/info":
             info = self.keys.get(request.url.params["key"])
             return httpx2.Response(404 if info is None else 200, json={"info": info or {}})
+        if path == "/v2/key/info":  # as LiteLLM: unknown keys are left out of the answer
+            info = [self.keys[key] for key in body["keys"] if key in self.keys]
+            return httpx2.Response(200, json={"key": body["keys"], "info": info})
         if path == "/key/list":
             size, page = int(request.url.params["size"]), int(request.url.params["page"])
             if size > 100:  # as LiteLLM does
@@ -184,6 +188,7 @@ def test_keys_are_synced_from_orbitalwindow(litellm):
         "sk-someone": {"key_alias": "made-by-hand", "blocked": None},
         "sk-ow-j": {"key_alias": "ow-jsmith", "blocked": None},
     }
+    assert not [url for url in fake.urls if "sk-ow-" in url]  # httpx2 logs URLs (#110)
 
 
 def test_all_keys_are_read_page_by_page(litellm):
