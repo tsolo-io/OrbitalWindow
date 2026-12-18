@@ -33,6 +33,10 @@ LLAMACPP_OVERHEAD_BYTES = 0.5e9
 VLLM_SEQS = 16
 DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 GIB = 1024**3  # GPU memory is shown in binary units, as nvidia-smi and the admin page do
+# GPU cache for the experts of a MoE model that stay in host memory (llama.cpp --moe-cache-mib).
+# The AI session turns it on when experts go to host memory. --fit keeps the GPU full, so the
+# cache pushes as many more bytes of experts into host memory (measured on amdai, #97).
+LLAMACPP_MOE_CACHE_BYTES = 4 * GIB
 # Host memory that experts in host memory must leave free, for the desktops and the services.
 HOST_MARGIN_BYTES = 8 * GIB
 
@@ -145,19 +149,21 @@ class Estimate:
         """
         return self.total - self.experts
 
-    def placement(self, gpu_bytes: float) -> tuple[float, float]:
+    def placement(self, gpu_bytes: float, moe_cache: float = 0.0) -> tuple[float, float]:
         """Return where the model goes: as much as fits on the GPU, the experts that don't in RAM.
 
         Args:
             gpu_bytes: Total memory of the GPU.
+            moe_cache: The GPU cache for experts in host memory, used only when some are there.
+                It takes room on the GPU, so as many more bytes of experts go to host memory.
 
         Returns:
-            Bytes on the GPU and bytes in host memory.
+            Bytes of the model on the GPU (without the cache) and bytes in host memory.
         """
         room = gpu_bytes * self.share
         if self.total <= room or not self.experts:
             return self.total, 0.0
-        host = min(self.total - max(room, self.minimum), self.experts)
+        host = min(self.total - max(room, self.minimum) + moe_cache, self.experts)
         return self.total - host, host
 
     def max_context(
@@ -325,7 +331,7 @@ def check(estimate: Estimate, gpu: Gpu | None, host_free: float | None = None) -
         return result
     if estimate.minimum > gpu.total * estimate.share:
         return result
-    on_gpu, in_ram = estimate.placement(gpu.total)
+    on_gpu, in_ram = estimate.placement(gpu.total, LLAMACPP_MOE_CACHE_BYTES)
     if host_free is not None and in_ram > host_free - HOST_MARGIN_BYTES:
         return Verdict(
             "too-big",
