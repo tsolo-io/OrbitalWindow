@@ -122,6 +122,15 @@ def test_llamacpp_spec_per_vendor():
     assert amd["image"].endswith(":server-rocm-v1.2.0")
     assert "/dev/kfd:/dev/kfd:rwm" in amd["devices"]
     assert amd["environment"]["HIP_VISIBLE_DEVICES"] == "1"
+    vulkan = session_spec(
+        replace(base, gpu_vendor="amd", backend="vulkan", render_node="/dev/dri/renderD128"),
+        settings,
+        "k",
+        7,
+    )
+    assert vulkan["image"].endswith(":server-vulkan-v1.2.0")
+    assert vulkan["devices"] == ["/dev/dri/renderD128:/dev/dri/renderD128:rwm"]
+    assert "HIP_VISIBLE_DEVICES" not in vulkan["environment"]
     cached = session_spec(replace(base, moe_cache_mib=4096), settings, "k", 7)["command"]
     assert cached[cached.index("--moe-cache-mib") + 1] == "4096"
 
@@ -449,6 +458,24 @@ def test_start_with_llamacpp(service, model_on_disk, gguf_on_disk):
     assert service._model_tools("Qwen/Qwen3-8B-GGUF")
     row = service.db.one("SELECT * FROM ai_sessions ORDER BY id DESC LIMIT 1")
     assert row["gpu_share"] == 0
+
+
+def test_amd_backend_setting(service, model_on_disk, gguf_on_disk, monkeypatch):
+    """On AMD, llama.cpp runs with ROCm unless the admin chooses Vulkan, which needs the GPU's
+    render device (#98)."""
+    assert service.amd_backend() == "rocm"
+    with pytest.raises(ValidationError, match="Unknown llama.cpp backend"):
+        service.update_settings("boss", {"amd_backend": "cuda"})
+    service.update_settings("boss", {"ai_engine": "llamacpp", "amd_backend": "vulkan"})
+    service.db.set_setting("gpu_vendor", "amd")
+    monkeypatch.setattr(service.gpus, "amd_render_node", lambda index: None)
+    with pytest.raises(ValidationError, match="render device"):
+        service.start_ai_session("boss", "Qwen/Qwen3-8B-GGUF", 0, 8192, 0)
+    monkeypatch.setattr(service.gpus, "amd_render_node", lambda index: "/dev/dri/renderD128")
+    service.start_ai_session("boss", "Qwen/Qwen3-8B-GGUF", 0, 8192, 0)
+    image, kwargs = service.ai._client.runs[0]
+    assert image.endswith(":server-vulkan-v1.2.0")
+    assert kwargs["devices"] == ["/dev/dri/renderD128:/dev/dri/renderD128:rwm"]
 
 
 def test_benchmark_settings_without_a_gpu_share():

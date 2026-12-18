@@ -31,6 +31,7 @@ from . import ssh as ssh_mod
 from . import terminal as terminal_mod
 from . import users as users_mod
 from .aisession import (
+    AMD_BACKENDS,
     LLAMACPP_MOE_CACHE_MIB,
     MIN_CONTEXT,
     XE_HPG_KV_BYTES,
@@ -1019,6 +1020,15 @@ class Service:
         engine = self.db.get_setting("ai_engine")
         return engine if engine in AI_ENGINES else "vllm"
 
+    def amd_backend(self) -> str:
+        """Return the llama.cpp backend for AMD GPUs (#98).
+
+        Returns:
+            ``rocm`` (the default) or ``vulkan``.
+        """
+        backend = self.db.get_setting("amd_backend")
+        return backend if backend in AMD_BACKENDS else "rocm"
+
     def model_suggestions(self) -> list[Suggestion]:
         """Return llmfit's model suggestions for the GPU.
 
@@ -1299,6 +1309,14 @@ class Service:
                 raise ValidationError("The GPU share must be a number.") from None
             if not 0.1 <= share <= 0.95:
                 raise ValidationError("The GPU share must be between 10 % and 95 %.")
+        backend, render_node = "", ""
+        if engine == "llamacpp" and vendor == "amd" and self.amd_backend() == "vulkan":
+            backend, render_node = "vulkan", self.gpus.amd_render_node(index) or ""
+            if not render_node:
+                raise ValidationError(
+                    f"The render device of GPU {index} was not found, which Vulkan needs. "
+                    "Use ROCm (Settings)."
+                )
         config, template = model.config() or {}, model.chat_template()
         request = SessionRequest(
             model.repo,
@@ -1313,6 +1331,8 @@ class Service:
             engine,
             found.name if found and engine == "llamacpp" else "",
             self._moe_cache(model, tokens, gpu.mem_total) if engine == "llamacpp" else 0,
+            backend,
+            render_node,
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -2251,6 +2271,10 @@ class Service:
             if values["ai_engine"] not in AI_ENGINES:
                 raise ValidationError("Unknown AI engine.")
             clean["ai_engine"] = values["ai_engine"]
+        if "amd_backend" in values:
+            if values["amd_backend"] not in AMD_BACKENDS:
+                raise ValidationError("Unknown llama.cpp backend for AMD.")
+            clean["amd_backend"] = values["amd_backend"]
         if "hostname" in values:
             host = str(values["hostname"]).strip().lower()
             if not HOSTNAME_RE.fullmatch(host):

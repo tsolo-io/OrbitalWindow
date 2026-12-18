@@ -18,6 +18,7 @@ GPU_OPTIONS = {
     "none": "None (no GPU, for testing only)",
 }
 ENGINE_OPTIONS = {"vllm": "vLLM", "llamacpp": "llama.cpp"}
+AMD_BACKEND_OPTIONS = {"rocm": "ROCm", "vulkan": "Vulkan"}
 
 
 @ui.page("/admin/settings")
@@ -75,6 +76,15 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                 "Applies when the AI session is next started. Each engine needs its own model "
                 "format: download a GGUF version of a model for llama.cpp."
             ).classes("text-caption text-grey-7")
+            amd_backend = ui.select(
+                AMD_BACKEND_OPTIONS,
+                label="llama.cpp on AMD GPUs",
+                value=current.get("amd_backend", "rocm"),
+            )
+            ui.label(
+                "How llama.cpp uses an AMD GPU: ROCm or Vulkan. Tests by others found Vulkan "
+                "faster for writing on some GPUs. Applies when the AI session is next started."
+            ).classes("text-caption text-grey-7")
         with ui.card().classes("w-full"):
             ui.label("Shared scratch folder").classes("text-h6")
             scratch = ui.input(
@@ -90,6 +100,7 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                 "hostname": host.value,
                 "gpu_vendor": gpu.value,
                 "ai_engine": engine.value,
+                "amd_backend": amd_backend.value,
                 "scratch_retention_days": scratch.value,
             }
             try:

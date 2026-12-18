@@ -30,6 +30,7 @@ CGROUP_ID_RE = re.compile(r"(?:docker-|/docker/)([0-9a-f]{64})(?:\.scope)?$")
 # AMD GPUs (ADR 0048). sysfs is read-only in a container but shows the host's devices.
 AMD_VENDOR_ID = "0x1002"
 DRM_DIR = Path("/sys/class/drm")
+RENDER_RE = re.compile(r"renderD\d+$")
 KFD_NODES_DIR = Path("/sys/class/kfd/kfd/topology/nodes")
 # Product names by PCI device and revision, from libdrm (Debian package libdrm-common).
 AMDGPU_IDS = Path("/usr/share/libdrm/amdgpu.ids")
@@ -162,6 +163,27 @@ class AmdGpus:
         if any(not integrated for integrated, _ in cards):
             cards = [card for card in cards if not card[0]]
         return sorted((stat for _, stat in cards), key=lambda gpu: gpu.index)
+
+    def render_node(self, index: int) -> str | None:
+        """Return the render device of a GPU, for an engine that must see only that GPU (Vulkan).
+
+        Args:
+            index: The GPU's index, as ``stats`` gives it.
+
+        Returns:
+            For example ``/dev/dri/renderD128``, or None if the GPU or its node is not found.
+        """
+        hip = self._hip_indexes()
+        for position, (pci, device) in enumerate(self._devices()):
+            if hip.get(pci, position) != index:
+                continue
+            try:
+                names = [node.name for node in (device / "drm").iterdir()]
+                nodes = sorted(name for name in names if RENDER_RE.match(name))
+            except OSError:
+                return None
+            return f"/dev/dri/{nodes[0]}" if nodes else None
+        return None
 
     def _devices(self) -> list[tuple[str, Path]]:
         """Return the AMD cards, ordered by PCI address.
@@ -434,6 +456,17 @@ class GpuMetrics:
             except Exception:  # NVMLError_NotSupported and friends
                 values.append(None)
         return values[0], values[1]
+
+    def amd_render_node(self, index: int) -> str | None:
+        """Return the render device of an AMD GPU (see ``AmdGpus.render_node``).
+
+        Args:
+            index: The GPU's index.
+
+        Returns:
+            The device path, or None.
+        """
+        return self._amd.render_node(index)
 
     def stats(self) -> list[GpuStat]:
         """Return utilisation and memory of every GPU, cached for ``CACHE_SECONDS``.
