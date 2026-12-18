@@ -18,6 +18,7 @@ nav = [
   { "Home" = "index.md" },
   { "Design" = "design.md" },
   { "POC learnings" = "poc-learnings.md" },
+  { "K0s (proposal)" = "k0s-design.md" },
   { "Admin guide" = [
     { "Installing" = [
       { "Installing" = "admin/01-install.md" },

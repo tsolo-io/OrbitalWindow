@@ -1,0 +1,112 @@
+<!--
+SPDX-FileCopyrightText: 2026 Tsolo.io
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# OrbitalWindow on K0s (preliminary design)
+
+Status: **proposal, for discussion** (#100). Nothing is built. It would replace the decision for a plain
+Docker Engine (ADR 0002). Statements about K0s come from its documentation (release 1.37), not from a test.
+
+## Short answer
+[K0s](https://k0sproject.io/) can do what we need: start with one node, add nodes later, and run desktops,
+LLM services and VMs on all of them. It costs a rewrite of the part that talks to Docker, and more
+knowledge to support it. **Advice:** first build a small test on two or three servers (last section). Keep
+Docker for the product until that test is good.
+
+## One node, then more
+1. **First node.** The installer runs K0s as controller and worker. It must not use `--single`: that
+   option switches off the functions that are needed to add nodes later.
+2. **Add a node.** On the first node, the admin presses **Add node** and gets a code that is valid for
+   one hour. On the new server, the installer asks for the address and the code. Behind this is a K0s
+   join token.
+3. **After that, the nodes are equal for the users and the admin.** All nodes run desktops and models. The
+   OrbitalWindow page has one address (a virtual IP, part of K0s), which moves if a node fails.
+
+Joining *adds* a new server. It does not merge two servers that both have users already: those users and
+files must be moved, with a backup and restore.
+
+**Two nodes are not safer than one.** The cluster database (etcd) needs more than half of its members. With
+two members, the loss of one stops all changes: desktops that run continue, but nothing can start.
+OrbitalWindow must choose the roles itself:
+
+| Nodes | Controllers | Nodes that can fail |
+|---|---|---|
+| 1 | 1 | 0 |
+| 2 | 1 | 0; only the second node may fail without loss of control |
+| 3–4 | 3 | 1 |
+| 5–6 | 5 | 2 |
+
+## How the parts map
+| Now (Docker) | On K0s |
+|---|---|
+| Desktop container `ow-<user>` | A pod per user, with the same image |
+| Network per user | A namespace per user and NetworkPolicy rules: also between nodes |
+| Socket proxies | A service account with only the rights that are needed |
+| Traefik and forwardAuth | The same, with Traefik as ingress |
+| Images built on the server | A build job and a registry in the cluster, because every node must get the image |
+| `OW_ROOT` on the local disk | Volumes: on a node, or on external storage |
+| PostgreSQL container | One copy on external storage at first |
+| llama.cpp or vLLM session | A pod per model, so several models on several nodes |
+| Other applications | Helm charts, offered through our own add-on format |
+
+## The important points
+- **GPUs.** The NVIDIA and AMD device plugins give a whole GPU to one pod. Today all desktops share all
+  GPUs. NVIDIA time-slicing can share a GPU, but without separate memory: one user can use all of it, as
+  today. Sharing on AMD and Intel must be tested. One model over the GPUs of several nodes is out of scope.
+- **Storage.** A home folder on the disk of one node ties the user to that node. To let a desktop start on
+  any node, the homes must be on external storage, through a CSI driver (NFS, iSCSI or Ceph). Models are
+  large and only read, so keep a copy on each node.
+- **VMs and containers as desktops.** Both are possible. Containers stay the default: they start fast and can
+  share a GPU. [KubeVirt](https://kubevirt.io/) adds VMs, for example for Windows. A VM gets a *whole* GPU
+  (PCI passthrough), and no container can use that GPU at the same time.
+- **MATLAB licences.** They need a fixed MAC address for each user. Kubernetes does not offer this in its
+  normal network, so this can stop the project. Test it early.
+
+## Advantages and disadvantages
+| Advantages | Disadvantages |
+|---|---|
+| Several nodes with one page and one login | All code that uses Docker must be changed: desktops, builds, files, AI, backups |
+| Better isolation: network rules per user, also between nodes | More parts that can fail, and harder to support at a customer |
+| Many applications are available as Helm charts | About 2 GB of memory for K0s on a node, before our own services |
+| A failed service starts on another node (with external storage) | Safe against failure only from three nodes |
+| VMs and containers in one system | Existing servers need a migration |
+
+## Compared with Proxmox
+| | K0s | Proxmox VE |
+|---|---|---|
+| Made for | Containers; VMs with KubeVirt | VMs and system containers |
+| Our images | Run as they are | Need a VM with Docker, or a conversion |
+| GPU for many users | Shared between containers | Passthrough gives a GPU to one VM; system containers can share |
+| LLM services | Good: health checks, restarts, Helm | We must build this ourselves in VMs |
+| Windows desktops | Possible, more work | Very good |
+| Admin page for the hardware | None: OrbitalWindow must be that page | Very good |
+| Two nodes | Same majority problem | Same problem; a small third device can vote |
+
+Proxmox is better when most desktops are VMs. Our focus is GPU containers and LLM services, so K0s fits
+better. They can also work together: K0s in VMs on Proxmox, for customers who already have it.
+
+**A third option** is ADR 0002's plan: OrbitalWindow manages several Docker hosts. This is the least work and
+has no majority problem. But we must write the placement, network and failure handling ourselves, and there
+are no Helm charts.
+
+## Proposed test
+On two or three servers, without changes to the product:
+
+1. Install one node, add a second and a third, then switch one off.
+2. Start one of our desktop images with a shared GPU, behind Traefik with our login. Use an NVIDIA and an
+   AMD node.
+3. Run llama.cpp with a model on the other node.
+4. Test a fixed MAC address with a MATLAB licence.
+5. Put a home folder on external storage, and start the desktop on another node.
+6. Start a VM desktop with KubeVirt.
+
+Steps 2 and 4 decide. If they work, write an ADR and a plan to replace the Docker code step by step.
+
+## Questions
+1. Which external storage do customers have: iSCSI, NFS, Ceph or S3? (The ticket says "OSI storage".)
+2. Must a customer with **two** nodes keep working when one fails? Then we need a small third device.
+3. Are VM desktops for Windows, or for stronger isolation?
+4. May one user have a GPU alone, or must GPUs always be shared?
+5. Which servers can be used for the test?
