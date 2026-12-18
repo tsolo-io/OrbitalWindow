@@ -70,6 +70,12 @@ class GgufModel:
     quant: str  # e.g. Q4_K_M; empty when the name doesn't say
     files: tuple[str, ...]  # every file of the model
     bytes: int
+    sizes: tuple[int, ...] = ()  # bytes of each file, in the order of ``files``
+
+    @property
+    def parts(self) -> list[tuple[str, int]]:
+        """(path, bytes) of each file of the model."""
+        return list(zip(self.files, self.sizes, strict=True))
 
 
 def group_files(files: list[tuple[str, int]]) -> list[GgufModel]:
@@ -96,6 +102,7 @@ def group_files(files: list[tuple[str, int]]) -> list[GgufModel]:
                 quant=match.group(1).upper() if match else "",
                 files=tuple(path for path, _ in parts),
                 bytes=sum(size for _, size in parts),
+                sizes=tuple(size for _, size in parts),
             )
         )
     return sorted(models, key=lambda model: (model.bytes, model.name))
