@@ -399,11 +399,13 @@ class Gateway:
             if str(row.get("key_alias") or "").startswith("ow-")
         }
         for user in users:
-            info = self._call("GET", f"/key/info?key={user['key']}")
-            if info is None:
+            # The key goes in the body, not in the URL: httpx2 logs each URL (#110).
+            found = self._call("POST", "/v2/key/info", {"keys": [user["key"]]})
+            info = (found or {}).get("info") or []
+            if not info:
                 log.info("LLM gateway: adding the key of %s", user["name"])
                 self.add_key(user["name"], user["key"], bool(user["disabled"]))
-            elif bool(info.get("info", {}).get("blocked")) != bool(user["disabled"]):
+            elif bool(info[0].get("blocked")) != bool(user["disabled"]):
                 self.set_blocked(user["key"], bool(user["disabled"]))
         stale = sorted(aliases - {key_alias(user["name"]) for user in users})
         if stale:

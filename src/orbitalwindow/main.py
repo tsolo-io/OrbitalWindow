@@ -151,6 +151,9 @@ def run() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
+    # httpx2 logs each request at INFO: the gateway and metrics polls wrote several lines every
+    # 30 s, and the URLs can hold secrets (#110).
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     settings = get_settings()
     uvicorn.run(
         "orbitalwindow.main:build",
