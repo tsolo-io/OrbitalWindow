@@ -942,9 +942,9 @@ class Service:
             chosen = info.gguf_model(gguf)
             token = self.hf_token()
             shape = self.hub.gguf_shape(info.repo, info.revision, chosen.name, token)
-            sizes = dict(info.files)
-            parts = [(name, sizes.get(name, 0)) for name in chosen.files]
-            layout = self.hub.gguf_layout(info.repo, info.revision, parts, token)
+            # The sizes come from the GGUF model: ``info.files`` lists only what a download of
+            # the safetensors weights would fetch, so it has no GGUF files.
+            layout = self.hub.gguf_layout(info.repo, info.revision, chosen.parts, token)
             estimate = fit_mod.estimate(
                 chosen.bytes,
                 None,

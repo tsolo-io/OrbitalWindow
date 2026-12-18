@@ -160,6 +160,10 @@ def test_files_are_grouped_by_quantisation():
         "Q8_0/Big-Q8_0-00001-of-00002.gguf",
         "Q8_0/Big-Q8_0-00002-of-00002.gguf",
     )
+    assert models[2].parts == [
+        ("Q8_0/Big-Q8_0-00001-of-00002.gguf", 5),
+        ("Q8_0/Big-Q8_0-00002-of-00002.gguf", 4),
+    ]
     assert gguf.preferred(models).quant == "Q4_K_M"
     assert gguf.preferred([models[0], models[2]]).quant == "Q8_0"  # skips 2- and 3-bit
 

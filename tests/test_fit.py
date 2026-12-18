@@ -380,3 +380,34 @@ def test_host_free_is_read_at_most_every_few_seconds(service, monkeypatch):
     assert len(reads) == 1
     service._host_free = (0.0, 1.0)  # old enough to read again
     assert service.host_free() is None
+
+
+def test_fit_for_download_reads_the_layout_with_the_gguf_file_sizes(service, monkeypatch):
+    """The download estimate gives the layout reader the size of each GGUF file (#97).
+
+    On the Hub, ``RepoInfo.files`` has no GGUF files, so sizes taken from it were 0, the layout
+    was None, and Qwen4 Q4_K_M showed as "too big" for 32 GB with the n-gram table counted.
+    """
+    from orbitalwindow import gguf
+    from orbitalwindow.models import RepoInfo
+
+    gib = fit.GIB
+    names = ("Q4/M-00001-of-00002.gguf", "Q4/M-00002-of-00002.gguf")
+    sizes = (int(22.04 * gib), int(10.73 * gib))
+    model = gguf.GgufModel(names[0], "Q4_K_M", names, sum(sizes), sizes)
+    info = RepoInfo("u/M-GGUF", "abc", False, "qwen4exp", None, "", (("README.md", 10),), (model,))
+    seen = {}
+
+    def layout(repo, revision, files, token):
+        """Record the files and answer with the layout of the real Q4_K_M file."""
+        seen["files"] = files
+        return gguf.Layout(experts=int(19.28 * gib), lazy=int(10.73 * gib))
+
+    monkeypatch.setattr(service.hub, "gguf_shape", lambda *a: None)
+    monkeypatch.setattr(service.hub, "gguf_layout", layout)
+    monkeypatch.setattr(service, "model_gpu", lambda: fit.Gpu("R9700", 31.9 * gib, 31.9 * gib))
+    monkeypatch.setattr(service, "host_free", lambda: 50 * gib)
+    estimate, verdict = service.fit_for_download(info, names[0])
+    assert seen["files"] == list(zip(names, model.sizes, strict=True))
+    assert estimate.weights == pytest.approx(22.04 * gib, rel=1e-3)
+    assert verdict.level == "fits"
