@@ -26,8 +26,10 @@ Set `OW_GPU_VENDOR=amd` in `.env` (or **Settings → GPU**). Then:
 - **GPU numbers** (load, memory and temperature) on the dashboard, System, Server status and AI
   pages come from the amdgpu driver (ADR 0048). Graphics built into the processor are left out
   when there is a discrete GPU.
-- The **AI session** uses llama.cpp (**Settings → AI → AI engine**) with its ROCm image
-  (`server-rocm`) and GGUF models. It is untested on AMD.
+- The **AI session** uses llama.cpp (**Settings → AI → AI engine**) with GGUF models.
+  **Settings → AI → llama.cpp on AMD GPUs** chooses its ROCm image (`server-rocm`, the default)
+  or its Vulkan image (`server-vulkan`). With Vulkan, the session sees only the render device
+  of the chosen GPU, so it does not use the graphics in the processor. Both are untested on AMD.
 - **MATLAB** GPU computing (`gpuArray`) needs NVIDIA; MATLAB itself runs fine.
 - OrbitalWindow starts every desktop with `PIXELFLUX_WAYLAND=false` (needed on NVIDIA). On AMD the
   Wayland mode may also work; it is untested.

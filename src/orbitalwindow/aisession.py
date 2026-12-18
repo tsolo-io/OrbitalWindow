@@ -47,9 +47,13 @@ XE_HPG_NAMES = ("Arc A", "Flex 1")
 XE_HPG_KV_BYTES = int(3.75 * 1024**3)
 # llama.cpp (ADR 0039): requests served at once; they share one KV cache of the session's context.
 LLAMACPP_SLOTS = 4
+# GPU cache for the experts of a MoE model that stay in host memory (--moe-cache-mib). 4 GiB
+# doubled the speed of Qwen4-35B-A3B on an RTX 5080, next to --fit (#95).
+LLAMACPP_MOE_CACHE_MIB = 4096
 # llama.cpp's image per GPU vendor: CUDA, SYCL (Intel's oneAPI; much faster than Vulkan on an
 # Arc A770) and ROCm.
 LLAMACPP_BACKENDS = {"nvidia": "cuda", "intel": "intel", "amd": "rocm"}
+AMD_BACKENDS = ("rocm", "vulkan")  # llama.cpp on AMD: the admin chooses (#98)
 LABEL_REPO = "ow.ai.repo"
 LABEL_SESSION = "ow.ai.session"
 # vLLM's tool call parser per model family (config.json ``model_type``). Open WebUI asks the model
@@ -88,6 +92,9 @@ class SessionRequest:
     xe_hpg: bool = False  # Intel Arc A-series or Flex: see XE_HPG_NAMES
     engine: str = "vllm"  # vllm | llamacpp
     model_file: str = ""  # llama.cpp: the GGUF file in the model folder
+    moe_cache_mib: int = 0  # llama.cpp: GPU cache for experts kept in host memory; 0: none
+    backend: str = ""  # llama.cpp on AMD: rocm or vulkan; empty: the vendor's default
+    render_node: str = ""  # llama.cpp with Vulkan: the GPU's render device (/dev/dri/renderD…)
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -247,17 +254,18 @@ def session_spec(
     }
 
 
-def llamacpp_image(settings: Settings, vendor: str) -> str:
+def llamacpp_image(settings: Settings, vendor: str, backend: str = "") -> str:
     """Return the llama.cpp server image for a GPU vendor.
 
     Args:
         settings: Application settings (repository and build).
         vendor: The GPU setting.
+        backend: The backend to use instead of the vendor's default (AMD: ``vulkan``).
 
     Returns:
         For example ``ghcr.io/ggml-org/llama.cpp:server-intel-v1.2.0``.
     """
-    backend = LLAMACPP_BACKENDS.get(vendor, "vulkan")
+    backend = backend or LLAMACPP_BACKENDS.get(vendor, "vulkan")
     return f"{settings.llamacpp_image}:server-{backend}-{settings.llamacpp_build}"
 
 
@@ -287,11 +295,15 @@ def llamacpp_spec(
     elif request.gpu_vendor == "intel":
         devices.append("/dev/dri:/dev/dri:rwm")
         environment["ONEAPI_DEVICE_SELECTOR"] = f"level_zero:{index}"
+    elif request.backend == "vulkan":
+        # Only the chosen GPU's render device: Vulkan numbers the GPUs in its own order, and the
+        # graphics in the processor would be one of them.
+        devices.append(f"{request.render_node}:{request.render_node}:rwm")
     else:
         devices += ["/dev/dri:/dev/dri:rwm", "/dev/kfd:/dev/kfd:rwm"]
         environment["HIP_VISIBLE_DEVICES"] = index
     return {
-        "image": llamacpp_image(settings, request.gpu_vendor),
+        "image": llamacpp_image(settings, request.gpu_vendor, request.backend),
         "command": [
             "--model",
             f"{MOUNT}/{request.repo}/{request.model_file}",
@@ -303,13 +315,14 @@ def llamacpp_spec(
             str(PORT),
             "--ctx-size",
             str(request.context),
-            "--n-gpu-layers",
-            "999",
+            # No --n-gpu-layers: llama.cpp's --fit (on by default) puts as much as fits on the
+            # GPU and keeps the experts of a large MoE model in host memory (#97).
             "--parallel",
             str(LLAMACPP_SLOTS),
             "--kv-unified",
             "--jinja",  # the model's own chat template: tool calls and thinking
             "--no-webui",
+            *(["--moe-cache-mib", str(request.moe_cache_mib)] if request.moe_cache_mib else []),
         ],
         "name": CONTAINER,
         "hostname": CONTAINER,

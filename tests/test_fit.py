@@ -313,3 +313,70 @@ def test_llama_cpp_estimate_matches_the_a770():
     arc = fit.Gpu("Intel Arc A770", 15.9 * fit.GIB, 15.9 * fit.GIB)
     verdict = fit.verdict(estimate.total, arc, estimate.kv_cache, estimate.share)
     assert verdict.level == "fits"  # was "too big" before #60
+
+
+def test_experts_go_to_host_memory_only_when_the_rest_does_not_fit():
+    """Qwen4-35B-A3B on a 32 GB and a 16 GB GPU, and Q8_0 on 32 GB (#97): the n-gram table is
+    read from disk, and the experts that don't fit on the GPU stay in host memory."""
+    from test_gguf import QWEN3_8B
+
+    from orbitalwindow import gguf
+
+    shape = gguf.shape_from_metadata(QWEN3_8B)  # any shape: the cache is small next to these
+    gib = fit.GIB
+    q4 = fit.estimate(32.77 * gib, None, 4096, shape, "llamacpp", 19.28 * gib, 10.73 * gib)
+    assert q4.weights == pytest.approx(22.04 * fit.GIB)
+    r9700 = fit.Gpu("AMD Radeon AI PRO R9700", 31.9 * fit.GIB, 31.9 * fit.GIB)
+    assert q4.placement(r9700.total) == (q4.total, 0)
+    assert fit.check(q4, r9700, 50 * fit.GIB).level == "fits"
+
+    rtx5080 = fit.Gpu("NVIDIA GeForce RTX 5080", 15.9 * fit.GIB, 15.9 * fit.GIB)
+    on_gpu, in_ram = q4.placement(rtx5080.total)
+    assert on_gpu == pytest.approx(rtx5080.total * fit.LLAMACPP_SHARE)
+    assert on_gpu + in_ram == pytest.approx(q4.total)
+    result = fit.check(q4, rtx5080, 25 * fit.GIB)
+    assert result.level == "host" and "in host memory" in result.text
+    assert fit.check(q4, rtx5080, None).level == "host"  # host memory unknown: say so anyway
+    assert fit.check(q4, rtx5080, 12 * fit.GIB).level == "too-big"  # 4 GB left after the margin
+
+    q8 = fit.estimate(55.87 * gib, None, 4096, shape, "llamacpp", 32.67 * gib, 20.27 * gib)
+    assert fit.check(q8, r9700, 50 * fit.GIB).level == "host"
+    tiny = fit.Gpu("small", 2 * fit.GIB, 2 * fit.GIB)
+    assert fit.check(q8, tiny, 50 * fit.GIB).level == "too-big"  # not even the rest fits
+
+
+def test_context_with_experts_in_host_memory():
+    """The context is planned with the experts on the GPU, unless that leaves too little for
+    coding; then with the experts in host memory."""
+    shape = fit.Shape(layers=10, kv_heads=2, head_dim=256, kv_bytes=2, max_context=262144)
+    everything = fit.estimate(
+        20 * fit.GIB, None, shape=shape, engine="llamacpp", experts=17 * fit.GIB
+    )
+    gpu = 32 * fit.GIB
+    assert fit.suggest_context(everything, gpu) == fit.SUGGESTED_CONTEXT
+    assert everything.max_context(16 * fit.GIB) == 0
+    assert everything.max_context(16 * fit.GIB, host=True) > fit.SUGGESTED_CONTEXT
+    assert fit.suggest_context(everything, 16 * fit.GIB) == fit.SUGGESTED_CONTEXT
+    vllm = fit.estimate(20 * fit.GIB, None, shape=shape)
+    assert (vllm.experts, vllm.minimum) == (0, vllm.total)
+
+
+def test_host_free_is_read_at_most_every_few_seconds(service, monkeypatch):
+    """The model list checks every model: node-exporter is asked once, and None on an error."""
+    from types import SimpleNamespace
+
+    from orbitalwindow.hoststats import NodeExporterError
+
+    reads = []
+
+    def read():
+        reads.append(1)
+        if len(reads) > 1:
+            raise NodeExporterError("down")
+        return SimpleNamespace(mem_available=40 * fit.GIB)
+
+    monkeypatch.setattr(service.node_exporter, "read", read)
+    assert service.host_free() == service.host_free() == 40 * fit.GIB
+    assert len(reads) == 1
+    service._host_free = (0.0, 1.0)  # old enough to read again
+    assert service.host_free() is None

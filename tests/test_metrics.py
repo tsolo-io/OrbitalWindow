@@ -267,3 +267,15 @@ def test_amd_sleeping_gpu_counts_as_idle(tmp_path):
     assert amd.stats() == [
         GpuStat(0, "AMD Radeon RX 7900 XTX", 0, 2 * 1024**3, 24 * 1024**3, None, 100)
     ]
+
+
+def test_amd_render_node_of_a_gpu(tmp_path):
+    """Vulkan gets only the chosen GPU's render device, found by the same index as the stats."""
+    amd = fake_sysfs(tmp_path)
+    for pci, node in (("0000:03:00.0", "renderD128"), ("0000:0f:00.0", "renderD129")):
+        (tmp_path / "devices" / pci / "drm" / node).mkdir(parents=True)
+        (tmp_path / "devices" / pci / "drm" / "card1").mkdir(exist_ok=True)
+    assert amd.render_node(0) == "/dev/dri/renderD128"
+    assert amd.render_node(1) == "/dev/dri/renderD129"  # the graphics in the processor
+    assert amd.render_node(5) is None
+    assert AmdGpus(tmp_path / "missing").render_node(0) is None

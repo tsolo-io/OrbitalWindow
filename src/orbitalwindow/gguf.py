@@ -36,6 +36,13 @@ SWA_PATTERNS = {"gpt-oss": 2, "gemma2": 2, "gemma3": 6, "cohere2": 4}
 # Block-sparse attention keeps an index key next to the keys and values of each token. Rows per
 # architecture in llama.cpp: Qwen4 stores the key of the token and the pooled key of its block.
 INDEXER_ROWS = {"qwen4exp": 2}
+DEFAULT_ALIGNMENT = 32  # of the tensor data, unless general.alignment says otherwise
+# The routed experts of a MoE model: --fit (or --n-cpu-moe) can keep them in host memory. The
+# shared expert (``_shexp``) is used for every token and stays on the GPU.
+EXPERTS_RE = re.compile(r"\.ffn_(?:gate|up|down|gate_up)_exps\.")
+# llama.cpp's --lazy-mode auto reads tensors larger than this from disk when it needs their rows
+# (the n-gram table of Qwen4), so they use neither GPU nor host memory of their own.
+LAZY_BYTES = 4 << 30
 # Metadata value types: struct format and size of the fixed-size ones.
 SCALARS = {
     0: ("<B", 1),
@@ -211,13 +218,30 @@ def read_metadata(
     Raises:
         GgufError: If it is not a GGUF file or the data ends early.
     """
-    reader = _Reader(data, more)
+    return _read_header(_Reader(data, more), wanted)[1]
+
+
+def _read_header(
+    reader: _Reader, wanted: Callable[[str], bool] | None = None
+) -> tuple[int, dict[str, Any]]:
+    """Parse the header and the metadata.
+
+    Args:
+        reader: A reader at the start of the file.
+        wanted: Tells which keys to keep; None keeps all but the ``tokenizer.`` arrays.
+
+    Returns:
+        The number of tensors and the kept metadata by key.
+
+    Raises:
+        GgufError: If it is not a GGUF file or the data ends early.
+    """
     if reader.take(4) != MAGIC:
         raise GgufError("not a GGUF file")
     version = reader.unpack("<I", 4)
     if version < 2:
         raise GgufError(f"GGUF version {version} is too old")
-    reader.unpack("<Q", 8)  # tensor count
+    tensors = reader.unpack("<Q", 8)
     count = reader.unpack("<Q", 8)
     metadata: dict[str, Any] = {}
     for _ in range(count):
@@ -227,7 +251,63 @@ def read_metadata(
         value = reader.value(kind, keep)
         if keep:
             metadata[key] = value
-    return metadata
+    return tensors, metadata
+
+
+def read_tensors(data: bytes, more: Callable[[int], bytes] | None, size: int) -> dict[str, int]:
+    """Read the size of each tensor in one GGUF file (or one part of a split model).
+
+    The sizes come from the offsets: each tensor ends where the next one starts, the last one at
+    the end of the file. This needs no table of the quantisation types.
+
+    Args:
+        data: The first bytes of the file.
+        more: Returns further bytes from an offset (b"" at the end); None if ``data`` is all.
+        size: The size of the file in bytes.
+
+    Returns:
+        Bytes by tensor name.
+
+    Raises:
+        GgufError: If it is not a GGUF file, or the data ends early.
+    """
+    reader = _Reader(data, more)
+    count, metadata = _read_header(reader, lambda key: key == "general.alignment")
+    offsets = []
+    for _ in range(count):
+        name = reader.string()
+        dims = reader.unpack("<I", 4)
+        reader.take(8 * dims + 4)  # the dimensions and the type
+        offsets.append((reader.unpack("<Q", 8), name))
+    if not offsets:
+        return {}
+    alignment = metadata.get("general.alignment") or DEFAULT_ALIGNMENT
+    start = -(-reader.pos // alignment) * alignment  # the tensor data starts aligned
+    offsets.sort()
+    ends = [offset for offset, _ in offsets[1:]] + [size - start]
+    return {name: end - offset for (offset, name), end in zip(offsets, ends, strict=True)}
+
+
+@dataclass(frozen=True)
+class Layout:
+    experts: int  # bytes of routed experts, which can stay in host memory
+    lazy: int  # bytes that llama.cpp reads from disk when needed
+
+
+def layout(sizes: dict[str, int]) -> Layout:
+    """Sort a model's tensors by where llama.cpp keeps them.
+
+    Args:
+        sizes: Bytes by tensor name, of all the files of the model.
+
+    Returns:
+        The bytes of the routed experts and of the tensors read from disk.
+    """
+    lazy = sum(size for size in sizes.values() if size > LAZY_BYTES)
+    experts = sum(
+        size for name, size in sizes.items() if size <= LAZY_BYTES and EXPERTS_RE.search(name)
+    )
+    return Layout(experts, lazy)
 
 
 def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
@@ -343,6 +423,29 @@ def shape_of_file(path: str) -> Shape | None:
             )
     except OSError, GgufError:
         return None
+
+
+def layout_of_files(paths: list[str]) -> Layout | None:
+    """Read the layout of a local model.
+
+    Args:
+        paths: All its files (the parts of a split model).
+
+    Returns:
+        The layout, or None if a file can't be read.
+    """
+    sizes: dict[str, int] = {}
+    try:
+        for path in paths:
+            with open(path, "rb") as file:
+                size = file.seek(0, 2)
+                file.seek(0)
+                sizes |= read_tensors(
+                    file.read(4 << 20), lambda offset, f=file: _read_at(f, offset), size
+                )
+    except OSError, GgufError:
+        return None
+    return layout(sizes)
 
 
 def _read_at(file: Any, offset: int) -> bytes:

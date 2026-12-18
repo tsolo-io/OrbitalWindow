@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -243,17 +244,19 @@ class HubClient:
             return None
         return data if isinstance(data, dict) else None
 
-    def gguf_shape(self, repo: str, revision: str, name: str, token: str | None) -> Shape | None:
-        """Read the attention shape from the metadata at the start of a GGUF file on the Hub.
+    def _fetcher(
+        self, repo: str, revision: str, name: str, token: str | None
+    ) -> Callable[[int], bytes]:
+        """Return a function that fetches a GGUF file on the Hub part by part.
 
         Args:
             repo: Model id, already validated.
             revision: Commit, branch or tag, already validated.
-            name: The GGUF file (the first part of a split model).
+            name: The file.
             token: Hugging Face token, or None.
 
         Returns:
-            The shape, or None if it can't be read.
+            A function from an offset to the bytes there (b"" at the end or on an error).
         """
         headers = {"Authorization": f"Bearer {token}"} if token else {}
 
@@ -275,10 +278,50 @@ class HubClient:
                 return b""
             return response.content if response.status_code in (200, 206) else b""
 
+        return fetch
+
+    def gguf_shape(self, repo: str, revision: str, name: str, token: str | None) -> Shape | None:
+        """Read the attention shape from the metadata at the start of a GGUF file on the Hub.
+
+        Args:
+            repo: Model id, already validated.
+            revision: Commit, branch or tag, already validated.
+            name: The GGUF file (the first part of a split model).
+            token: Hugging Face token, or None.
+
+        Returns:
+            The shape, or None if it can't be read.
+        """
+        fetch = self._fetcher(repo, revision, name, token)
         try:
             return gguf_mod.shape_from_metadata(gguf_mod.read_metadata(fetch(0), fetch))
         except gguf_mod.GgufError:
             return None
+
+    def gguf_layout(
+        self, repo: str, revision: str, files: list[tuple[str, int]], token: str | None
+    ) -> gguf_mod.Layout | None:
+        """Read which tensors of a GGUF model on the Hub are experts or read from disk (#97).
+
+        Args:
+            repo: Model id, already validated.
+            revision: Commit, branch or tag, already validated.
+            files: (path, bytes) of every file of the model.
+            token: Hugging Face token, or None.
+
+        Returns:
+            The layout, or None if a file can't be read or its size is unknown.
+        """
+        sizes: dict[str, int] = {}
+        for name, size in files:
+            if not size:
+                return None
+            fetch = self._fetcher(repo, revision, name, token)
+            try:
+                sizes |= gguf_mod.read_tensors(fetch(0), fetch, size)
+            except gguf_mod.GgufError:
+                return None
+        return gguf_mod.layout(sizes)
 
 
 @dataclass(frozen=True)
