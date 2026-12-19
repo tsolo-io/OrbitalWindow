@@ -50,7 +50,7 @@ def test_spec_private_session():
         "--gpu-memory-utilization",
         "0.50",
         "--max-num-seqs",
-        "16",
+        "4",
     ]
     assert spec["volumes"]["/srv/ow/shared/models"] == {"bind": "/models", "mode": "ro"}
     assert spec["device_requests"][0]["DeviceIDs"] == ["0"]
@@ -131,6 +131,8 @@ def test_llamacpp_spec_per_vendor():
     assert vulkan["image"].endswith(":server-vulkan-v1.2.0")
     assert vulkan["devices"] == ["/dev/dri/renderD128:/dev/dri/renderD128:rwm"]
     assert "HIP_VISIBLE_DEVICES" not in vulkan["environment"]
+    assert vulkan["environment"]["GGML_VK_ALLOW_GRAPHICS_QUEUE"] == "1"  # faster on the R9700
+    assert "GGML_VK_ALLOW_GRAPHICS_QUEUE" not in amd["environment"]
     cached = session_spec(replace(base, moe_cache_mib=4096), settings, "k", 7)["command"]
     assert cached[cached.index("--moe-cache-mib") + 1] == "4096"
     assert cached[cached.index("--load-mode") + 1] == "none"  # no mmap with experts on the CPU
@@ -498,3 +500,39 @@ def test_context_typed_in_a_number_field(service, model_on_disk):
     service.stop_ai_session("boss")
     with pytest.raises(ValidationError, match="whole number"):
         service.start_ai_session("boss", "Qwen/Qwen3-0.6B", 0, 8192.5, 0.5)
+
+
+def test_users_go_to_each_engine():
+    """The "users at the same time" setting is llama.cpp's --parallel and vLLM's --max-num-seqs."""
+    from dataclasses import replace
+
+    from orbitalwindow.config import Settings
+
+    settings = Settings(root="/srv/ow", hostname="h")
+    llama = replace(REQUEST, engine="llamacpp", model_file="m.gguf", users=10)
+    command = session_spec(llama, settings, "k", 7)["command"]
+    assert command[command.index("--parallel") + 1] == "10"
+    command = session_spec(replace(REQUEST, users=12), settings, "k", 7)["command"]
+    assert command[command.index("--max-num-seqs") + 1] == "12"
+
+
+def test_ai_users_setting(service, model_on_disk, gguf_on_disk):
+    """The setting is 4 until it is set, 2 to 20, audited, and used by the next start (#98)."""
+    assert service.ai_users() == 4
+    for value in (1, 21, "lots", 2.5):
+        with pytest.raises(ValidationError, match="Users at the same time"):
+            service.set_ai_users("boss", value)
+    assert service.set_ai_users("boss", 10.0) == 10  # number fields give floats
+    assert service.ai_users() == 10
+    assert service.db.scalar("SELECT count(*) FROM audit WHERE action = 'settings.ai_users'") == 1
+    service.set_ai_users("boss", "10")  # unchanged: no second audit row
+    assert service.db.scalar("SELECT count(*) FROM audit WHERE action = 'settings.ai_users'") == 1
+    service.db.set_setting("ai_users", "99")  # an old or edited value is kept in range
+    assert service.ai_users() == 20
+    service.set_ai_users("boss", 10)
+    service.update_settings("boss", {"ai_engine": "llamacpp"})
+    service.start_ai_session("boss", "Qwen/Qwen3-8B-GGUF", 0, 8192, 0)
+    _, kwargs = service.ai._client.runs[0]
+    assert kwargs["command"][kwargs["command"].index("--parallel") + 1] == "10"
+    detail = service.db.scalar("SELECT detail FROM audit WHERE action = 'ai.session.start'")
+    assert detail.endswith("users=10")

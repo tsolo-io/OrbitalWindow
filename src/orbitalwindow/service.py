@@ -32,8 +32,11 @@ from . import terminal as terminal_mod
 from . import users as users_mod
 from .aisession import (
     AMD_BACKENDS,
+    DEFAULT_USERS,
     LLAMACPP_MOE_CACHE_MIB,
+    MAX_USERS,
     MIN_CONTEXT,
+    MIN_USERS,
     XE_HPG_KV_BYTES,
     AiSessions,
     SessionRequest,
@@ -941,7 +944,9 @@ class Service:
         if gguf:
             chosen = info.gguf_model(gguf)
             token = self.hf_token()
-            shape = self.hub.gguf_shape(info.repo, info.revision, chosen.name, token)
+            shape = self.hub.gguf_shape(
+                info.repo, info.revision, chosen.name, token, self.ai_users()
+            )
             # The sizes come from the GGUF model: ``info.files`` lists only what a download of
             # the safetensors weights would fetch, so it has no GGUF files.
             layout = self.hub.gguf_layout(info.repo, info.revision, chosen.parts, token)
@@ -956,7 +961,7 @@ class Service:
         else:
             weights = sum(size for path, size in info.files if path.endswith(".safetensors"))
             config = self.hub.config(info.repo, info.revision, self.hf_token())
-            estimate = fit_mod.estimate(weights, config)
+            estimate = fit_mod.estimate(weights, config, seqs=self.ai_users())
         return estimate, fit_mod.check(estimate, self.model_gpu(), self.host_free())
 
     def _uses_gguf(self, model: LocalModel) -> bool:
@@ -985,8 +990,9 @@ class Service:
             The estimate.
         """
         found = model.gguf if self._uses_gguf(model) else None
+        users = self.ai_users()
         if found is not None:
-            shape = gguf_mod.shape_of_file(str(model.path / found.name))
+            shape = gguf_mod.shape_of_file(str(model.path / found.name), users)
             layout = gguf_mod.layout_of_files([str(model.path / name) for name in found.files])
             return fit_mod.estimate(
                 found.bytes,
@@ -997,7 +1003,7 @@ class Service:
                 layout.experts if layout else 0,
                 layout.lazy if layout else 0,
             )
-        return fit_mod.estimate(model.weights, model.config(), context)
+        return fit_mod.estimate(model.weights, model.config(), context, seqs=users)
 
     def fit_for_local(self, model: LocalModel) -> tuple[fit_mod.Estimate, fit_mod.Verdict]:
         """Estimate whether a downloaded model fits on the GPU.
@@ -1019,6 +1025,39 @@ class Service:
         """
         engine = self.db.get_setting("ai_engine")
         return engine if engine in AI_ENGINES else "vllm"
+
+    def ai_users(self) -> int:
+        """Return how many requests the AI session serves at the same time (#98).
+
+        Returns:
+            The "users at the same time" setting, ``DEFAULT_USERS`` when it is not set.
+        """
+        try:
+            users = int(self.db.get_setting("ai_users") or DEFAULT_USERS)
+        except ValueError:
+            return DEFAULT_USERS
+        return min(max(users, MIN_USERS), MAX_USERS)
+
+    def set_ai_users(self, actor: str, users: Any) -> int:
+        """Save how many requests the AI session serves at the same time.
+
+        It applies when the session is next started, and to the fit estimates.
+
+        Args:
+            actor: Name recorded in the audit log.
+            users: The number as entered.
+
+        Returns:
+            The saved number.
+
+        Raises:
+            ValidationError: When it is not a whole number from ``MIN_USERS`` to ``MAX_USERS``.
+        """
+        number = _int_in(users, MIN_USERS, MAX_USERS, "Users at the same time")
+        if number != self.ai_users():
+            self.db.set_setting("ai_users", str(number))
+            self.db.audit(actor, "settings.ai_users", "", str(number))
+        return number
 
     def amd_backend(self) -> str:
         """Return the llama.cpp backend for AMD GPUs (#98).
@@ -1333,6 +1372,7 @@ class Service:
             self._moe_cache(model, tokens, gpu.mem_total) if engine == "llamacpp" else 0,
             backend,
             render_node,
+            self.ai_users(),
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -1341,7 +1381,7 @@ class Service:
             actor,
             "ai.session.start",
             model.repo,
-            f"engine={engine} gpu={index} context={tokens} share={share}",
+            f"engine={engine} gpu={index} context={tokens} share={share} users={request.users}",
         )
         return session_id
 

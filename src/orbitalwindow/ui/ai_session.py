@@ -9,7 +9,7 @@ from typing import Any
 
 from nicegui import run, ui
 
-from ..aisession import SessionState
+from ..aisession import MAX_USERS, MIN_USERS, SessionState
 from ..fit import CODING_CONTEXT, GIB, SUGGESTED_CONTEXT
 from ..service import Service
 from ..users import ValidationError
@@ -58,6 +58,20 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                 context_in = ui.number(
                     "Context (tokens)", value=SUGGESTED_CONTEXT, min=256, step=1024
                 ).classes("w-40")
+                users_in = ui.number(
+                    "Users at the same time",
+                    value=svc.ai_users(),
+                    min=MIN_USERS,
+                    max=MAX_USERS,
+                    step=1,
+                    precision=0,
+                ).classes("w-44")
+            ui.label(
+                "How many requests the model answers at the same time. More requests are "
+                "accepted, but they wait in a queue. Fewer is better: each answer comes faster, "
+                "and the model needs less GPU memory. Set it to the number of people who use the "
+                "model at the same time."
+            ).classes("text-caption text-grey-7")
             with ui.row().classes("items-center gap-2 w-full") as share_row:
                 ui.label("GPU memory for the model:")
                 share_in = ui.slider(min=0.1, max=0.95, step=0.05, value=0.9).classes("w-64")
@@ -224,10 +238,26 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
             ui.notify(done, type="positive")
         await refresh()
 
+    async def on_users() -> None:
+        """Save the "users at the same time" setting and update the estimate."""
+        try:
+            users = await run.io_bound(svc.set_ai_users, actor, users_in.value)
+        except ValidationError as exc:
+            ui.notify(str(exc), type="warning")
+            users_in.set_value(svc.ai_users())
+            return
+        users_in.set_value(users)
+        await update_estimate()
+
     async def on_start() -> None:
         """Start the session, asking first when the estimate says it may not fit."""
         if not model_in.value:
             ui.notify("Choose a model first.", type="warning")
+            return
+        try:  # the field's value, even if it still has the focus
+            await run.io_bound(svc.set_ai_users, actor, users_in.value)
+        except ValidationError as exc:
+            ui.notify(str(exc), type="warning")
             return
         defaults = await run.io_bound(
             svc.session_defaults, model_in.value, int(context_in.value or SUGGESTED_CONTEXT)
@@ -280,6 +310,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
 
     model_in.on_value_change(guarded(auth, lambda: update_estimate(suggest=True)))
     context_in.on("blur", guarded(auth, lambda: update_estimate()))
+    users_in.on("blur", guarded(auth, on_users))
     share_in.on_value_change(lambda _: show_share())
     gpu_in.on_value_change(lambda _: show_share())
     start_btn.on_click(guarded(auth, on_start))
