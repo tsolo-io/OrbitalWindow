@@ -436,3 +436,30 @@ def test_the_moe_cache_pushes_more_experts_into_host_memory():
     assert q4.placement(r9700, fit.LLAMACPP_MOE_CACHE_BYTES) == (q4.total, 0)  # fits: no cache
     text = fit.check(q8, fit.Gpu("R9700", r9700, r9700), 50 * gib).text
     assert f"{with_cache / gib:.1f} GB of experts in host memory" in text
+
+
+def test_linear_attention_state_leaves_less_room_for_the_context():
+    """The state of the linear-attention layers does not grow with the context, but takes room."""
+    plain = fit.Shape(layers=10, kv_heads=2, head_dim=256, kv_bytes=2, max_context=None)
+    hybrid = fit.Shape(
+        layers=10, kv_heads=2, head_dim=256, kv_bytes=2, max_context=None, state_bytes=2 * fit.GIB
+    )
+    assert hybrid.kv_cache(8192) == plain.kv_cache(8192) + 2 * fit.GIB
+    gpu = 32 * fit.GIB
+    with_state = fit.estimate(20e9, None, 8192, hybrid, "llamacpp").max_context(gpu)
+    without = fit.estimate(20e9, None, 8192, plain, "llamacpp").max_context(gpu)
+    assert without - with_state == 2 * fit.GIB // plain.kv_per_token
+
+
+def test_vllm_windows_follow_the_users():
+    """With vLLM, each request keeps its own sliding window."""
+    config = {
+        "architectures": ["X"],
+        "num_hidden_layers": 4,
+        "num_attention_heads": 8,
+        "hidden_size": 1024,
+        "sliding_window": 128,
+        "layer_types": ["sliding_attention", "full_attention"] * 2,
+    }
+    assert fit.shape_from_config(config, seqs=10).swa_tokens == 1280
+    assert fit.estimate(1e9, config, seqs=10).shape.swa_tokens == 1280

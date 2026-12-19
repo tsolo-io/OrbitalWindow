@@ -27,9 +27,13 @@ SKIP_RE = re.compile(r"(^|/)(mmproj|imatrix|mtp)[^/]*$|(^|/)mtp/", re.IGNORECASE
 QUANT_RE = re.compile(r"(?:^|[-_.])((?:I?Q\d[A-Z0-9_]*)|BF16|F16|F32)(?:[-_.]|$)", re.IGNORECASE)
 PREFERRED = "Q4_K_M"  # the usual balance of size and quality
 KV_BYTES = 2  # llama.cpp keeps the KV cache in float16 by default
-# llama.cpp's sliding-window cache: one window per request slot (aisession.LLAMACPP_SLOTS) plus a
-# batch (n_ubatch), rounded up to 256 cells. gpt-oss-20b: 128 × 4 + 512 = 1,024 cells.
-SWA_SEQS = 4
+# llama.cpp's sliding-window cache: one window per request slot (the "users at the same time"
+# setting) plus a batch (n_ubatch), rounded up to 256 cells. gpt-oss-20b: 128 × 4 + 512 = 1,024
+# cells.
+SWA_SEQS = 4  # the slots when none are given
+# The state of a linear-attention (recurrent) layer, one copy per slot. llama.cpp keeps it in
+# float32 (llama_hparams::n_embd_r and n_embd_s, the Mamba case).
+STATE_BYTES = 4
 SWA_BATCH = 512
 # llama.cpp's built-in sliding-window periods for files without sliding_window_pattern.
 SWA_PATTERNS = {"gpt-oss": 2, "gemma2": 2, "gemma3": 6, "cohere2": 4}
@@ -317,16 +321,18 @@ def layout(sizes: dict[str, int]) -> Layout:
     return Layout(experts, lazy)
 
 
-def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
+def shape_from_metadata(metadata: dict[str, Any], seqs: int = SWA_SEQS) -> Shape | None:
     """Read the attention shape that the KV cache size depends on, layer by layer.
 
     Full-attention layers cache every token of the context. Sliding-window layers keep only
-    ``SWA_SEQS`` windows and a batch, as llama.cpp sizes that cache. Linear-attention layers of
-    hybrid models (Qwen3.5) and layers that reuse another layer's cache keep nothing that grows.
-    Qwen4's full layers also cache the keys of their index (``INDEXER_ROWS``).
+    one window per slot and a batch, as llama.cpp sizes that cache. Linear-attention layers of
+    hybrid models (Qwen3.5, Qwen4) keep a state of a fixed size for each slot, which does not
+    grow with the context. Layers that reuse another layer's cache keep nothing. Qwen4's full
+    layers also cache the keys of their index (``INDEXER_ROWS``).
 
     Args:
         metadata: The file's metadata.
+        seqs: Requests served at the same time (llama.cpp ``--parallel``).
 
     Returns:
         The shape, or None if the metadata lacks the needed keys.
@@ -359,16 +365,22 @@ def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
         pattern = key("attention.sliding_window_pattern", SWA_PATTERNS.get(arch))
         interval = int(key("full_attention_interval") or 0)
         shared = int(key("attention.shared_kv_layers") or 0)
+        nextn = int(key("nextn_predict_layers") or 0)  # MTP layers: no recurrent state
+        conv = int(key("ssm.conv_kernel") or 0)
+        inner = int(key("ssm.inner_size") or 0)
+        state = int(key("ssm.state_size") or 0)
+        groups = int(key("ssm.group_count") or 0)
         context = key("context_length")
         index_bytes = (
             int(key("attention.indexer.key_length") or 0) * INDEXER_ROWS.get(arch, 0) * KV_BYTES
         )
     except KeyError, TypeError, ValueError, ZeroDivisionError:
         return None
-    full_layers = full_bytes = swa_bytes = 0
+    full_layers = full_bytes = swa_bytes = linear_layers = 0
     full_heads = 0
     for layer in range(count - shared):
         if interval > 1 and (layer + 1) % interval:
+            linear_layers += layer < count - nextn
             continue  # linear attention (hybrid models)
         if isinstance(kv_heads, list):
             layer_heads = int(kv_heads[layer]) if layer < len(kv_heads) else 0
@@ -382,7 +394,9 @@ def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
             full_layers += 1
             full_heads = max(full_heads, layer_heads)
             full_bytes += layer_heads * (k_full + v_full) * KV_BYTES + index_bytes
-    cells = -(-(window * SWA_SEQS + SWA_BATCH) // 256) * 256 if swa_bytes else 0
+    cells = -(-(window * seqs + SWA_BATCH) // 256) * 256 if swa_bytes else 0
+    # llama.cpp's conv state and SSM state of one layer (the Mamba case of n_embd_r and n_embd_s).
+    per_layer = (max(conv - 1, 0) * (inner + 2 * groups * state) + state * inner) * STATE_BYTES
     return Shape(
         layers=full_layers,
         kv_heads=full_heads,
@@ -392,6 +406,7 @@ def shape_from_metadata(metadata: dict[str, Any]) -> Shape | None:
         full_bytes=full_bytes,
         swa_bytes=swa_bytes,
         swa_tokens=cells,
+        state_bytes=linear_layers * per_layer * seqs,
     )
 
 
@@ -414,11 +429,12 @@ def _is_sliding(pattern: Any, layer: int) -> bool:
     return True
 
 
-def shape_of_file(path: str) -> Shape | None:
+def shape_of_file(path: str, seqs: int = SWA_SEQS) -> Shape | None:
     """Read the shape of a local GGUF file.
 
     Args:
         path: The file (the first part of a split model).
+        seqs: Requests served at the same time.
 
     Returns:
         The shape, or None if the file can't be read or lacks the keys.
@@ -426,7 +442,7 @@ def shape_of_file(path: str) -> Shape | None:
     try:
         with open(path, "rb") as file:
             return shape_from_metadata(
-                read_metadata(file.read(4 << 20), lambda offset: _read_at(file, offset))
+                read_metadata(file.read(4 << 20), lambda offset: _read_at(file, offset)), seqs
             )
     except OSError, GgufError:
         return None

@@ -280,7 +280,9 @@ class HubClient:
 
         return fetch
 
-    def gguf_shape(self, repo: str, revision: str, name: str, token: str | None) -> Shape | None:
+    def gguf_shape(
+        self, repo: str, revision: str, name: str, token: str | None, seqs: int = gguf_mod.SWA_SEQS
+    ) -> Shape | None:
         """Read the attention shape from the metadata at the start of a GGUF file on the Hub.
 
         Args:
@@ -288,13 +290,14 @@ class HubClient:
             revision: Commit, branch or tag, already validated.
             name: The GGUF file (the first part of a split model).
             token: Hugging Face token, or None.
+            seqs: Requests served at the same time.
 
         Returns:
             The shape, or None if it can't be read.
         """
         fetch = self._fetcher(repo, revision, name, token)
         try:
-            return gguf_mod.shape_from_metadata(gguf_mod.read_metadata(fetch(0), fetch))
+            return gguf_mod.shape_from_metadata(gguf_mod.read_metadata(fetch(0), fetch), seqs)
         except gguf_mod.GgufError:
             return None
 

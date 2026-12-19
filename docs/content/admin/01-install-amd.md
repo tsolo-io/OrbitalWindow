@@ -29,7 +29,9 @@ Set `OW_GPU_VENDOR=amd` in `.env` (or **Settings → GPU**). Then:
 - The **AI session** uses llama.cpp (**Settings → AI → AI engine**) with GGUF models.
   **Settings → AI → llama.cpp on AMD GPUs** chooses its ROCm image (`server-rocm`, the default)
   or its Vulkan image (`server-vulkan`). With Vulkan, the session sees only the render device
-  of the chosen GPU, so it does not use the graphics in the processor. Both are untested on AMD.
+  of the chosen GPU, so it does not use the graphics in the processor. ROCm is the default: it
+  was faster for 10 users at the same time on a Radeon AI PRO R9700. Vulkan was faster for one to
+  four users and for long prompts (ADR 0050).
 - **MATLAB** GPU computing (`gpuArray`) needs NVIDIA; MATLAB itself runs fine.
 - OrbitalWindow starts every desktop with `PIXELFLUX_WAYLAND=false` (needed on NVIDIA). On AMD the
   Wayland mode may also work; it is untested.

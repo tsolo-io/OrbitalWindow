@@ -29,8 +29,9 @@ OVERHEAD_SHARE = 0.05  # of the weights: activations grow with the model
 # llama.cpp needs only its compute buffers (measured on an A770: weights + KV cache are within a
 # few hundred MB of the GPU memory used, for gpt-oss-20b and Qwen3.5-9B).
 LLAMACPP_OVERHEAD_BYTES = 0.5e9
-# vLLM serves up to 16 requests at once (aisession.MAX_SEQS); each keeps its own window.
-VLLM_SEQS = 16
+# Requests served at the same time when none are given (the "users at the same time" setting);
+# with vLLM, each keeps its own sliding window.
+VLLM_SEQS = 4
 DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 GIB = 1024**3  # GPU memory is shown in binary units, as nvidia-smi and the admin page do
 # GPU cache for the experts of a MoE model that stay in host memory (llama.cpp --moe-cache-mib).
@@ -53,6 +54,7 @@ class Shape:
     full_bytes: int | None = None  # bytes per token of all full layers, when they differ per layer
     swa_bytes: int = 0  # bytes per cached token of all sliding-window layers
     swa_tokens: int = 0  # tokens the sliding-window layers keep (window × requests + a batch)
+    state_bytes: int = 0  # the fixed state of all linear-attention layers, for all requests
 
     @property
     def kv_per_token(self) -> int:
@@ -68,16 +70,22 @@ class Shape:
     def kv_cache(self, context: int) -> int:
         """Return the KV cache for a context: full layers grow with it, sliding ones stop.
 
+        The state of the linear-attention layers is added: it does not depend on the context.
+
         Args:
             context: Context length in tokens.
 
         Returns:
             Bytes.
         """
-        return self.kv_per_token * context + self.swa_bytes * min(context, self.swa_tokens)
+        return (
+            self.kv_per_token * context
+            + self.swa_bytes * min(context, self.swa_tokens)
+            + self.state_bytes
+        )
 
 
-def shape_from_config(config: dict[str, Any]) -> Shape | None:
+def shape_from_config(config: dict[str, Any], seqs: int = VLLM_SEQS) -> Shape | None:
     """Read the attention shape from a model configuration.
 
     Multimodal models keep the language model's settings in ``text_config``. In ``layer_types``,
@@ -86,6 +94,7 @@ def shape_from_config(config: dict[str, Any]) -> Shape | None:
 
     Args:
         config: The parsed ``config.json``.
+        seqs: Requests served at the same time; each keeps its own sliding window.
 
     Returns:
         The shape, or None if the configuration lacks the needed fields.
@@ -116,7 +125,7 @@ def shape_from_config(config: dict[str, Any]) -> Shape | None:
         kv_bytes=kv_bytes,
         max_context=int(max_context) if max_context else None,
         swa_bytes=2 * sliding * kv_heads * head_dim * kv_bytes if window else 0,
-        swa_tokens=window * VLLM_SEQS,
+        swa_tokens=window * seqs,
     )
 
 
@@ -187,6 +196,7 @@ class Estimate:
         if kv_limit:
             room = min(room, kv_limit)
         room -= self.shape.swa_bytes * self.shape.swa_tokens  # the windows, whatever the context
+        room -= self.shape.state_bytes  # the linear-attention state, whatever the context
         if self.shape.kv_per_token == 0:  # only sliding windows: the context costs nothing more
             tokens = self.shape.max_context or 0 if room >= 0 else 0
         else:
@@ -202,6 +212,7 @@ def estimate(
     engine: str = "vllm",
     experts: float = 0.0,
     lazy: float = 0.0,
+    seqs: int = VLLM_SEQS,
 ) -> Estimate:
     """Estimate the GPU memory for serving a model.
 
@@ -213,11 +224,12 @@ def estimate(
         engine: ``vllm`` or ``llamacpp``; their overhead differs.
         experts: llama.cpp: bytes of routed experts (part of ``weights``).
         lazy: llama.cpp: bytes read from disk when needed (part of ``weights``, left out).
+        seqs: Requests served at the same time, for a shape read from ``config``.
 
     Returns:
         The estimate.
     """
-    shape = shape or (shape_from_config(config) if config else None)
+    shape = shape or (shape_from_config(config, seqs) if config else None)
     if shape is not None and shape.max_context:
         context = min(context, shape.max_context)
     kv_cache = shape.kv_cache(context) if shape else None

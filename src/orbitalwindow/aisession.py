@@ -35,18 +35,20 @@ ROUTER = "ow-ai-api"
 API_PREFIX = "/v1"
 MOUNT = "/models"
 MIN_CONTEXT = 256
-# Requests vLLM serves at once (its default is 256): plenty for a few people and a benchmark.
-# Hybrid models such as Qwen3.5 need a state block per request and fail to start when the GPU
-# share has fewer blocks than this; fewer also means fewer CUDA graphs to capture at start.
-MAX_SEQS = 16
+# Requests served at once: the "users at the same time" setting on the AI page (#98). More
+# requests wait in the engine's queue. vLLM's own default is 256; hybrid models such as Qwen3.5
+# need a state block per request and fail to start when the GPU share has fewer blocks than this,
+# and fewer also means fewer CUDA graphs to capture at start.
+MIN_USERS = 2
+MAX_USERS = 20
+DEFAULT_USERS = 4
 # Intel Arc A-series and Flex (Xe-HPG) need three changes (tested on an Arc A770, ADR 0038):
 # float16 (vLLM refuses bfloat16 on the A770), Triton attention (vLLM's Flash Attention kernels
 # need Xe2 or newer) and a KV cache under 4 GiB (larger blocks can't be addressed and give
 # garbage, so vLLM's whole cache must stay one block below that).
 XE_HPG_NAMES = ("Arc A", "Flex 1")
 XE_HPG_KV_BYTES = int(3.75 * 1024**3)
-# llama.cpp (ADR 0039): requests served at once; they share one KV cache of the session's context.
-LLAMACPP_SLOTS = 4
+# llama.cpp (ADR 0039): the requests served at once share one KV cache of the session's context.
 # GPU cache for the experts of a MoE model that stay in host memory (--moe-cache-mib). 4 GiB
 # doubled the speed of Qwen4-35B-A3B on an RTX 5080, next to --fit (#95), and gave 39 % more with
 # 10 users on an R9700 with ROCm (#97). fit.LLAMACPP_MOE_CACHE_BYTES must be the same size.
@@ -96,6 +98,7 @@ class SessionRequest:
     moe_cache_mib: int = 0  # llama.cpp: GPU cache for experts kept in host memory; 0: none
     backend: str = ""  # llama.cpp on AMD: rocm or vulkan; empty: the vendor's default
     render_node: str = ""  # llama.cpp with Vulkan: the GPU's render device (/dev/dri/renderD…)
+    users: int = DEFAULT_USERS  # requests served at the same time; more wait in a queue
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -198,7 +201,7 @@ def session_spec(
             "--gpu-memory-utilization",
             f"{request.gpu_share:.2f}",
             "--max-num-seqs",
-            str(MAX_SEQS),
+            str(request.users),
         ]
         + (
             ["--enable-auto-tool-choice", "--tool-call-parser", request.tool_parser]
@@ -300,6 +303,9 @@ def llamacpp_spec(
         # Only the chosen GPU's render device: Vulkan numbers the GPUs in its own order, and the
         # graphics in the processor would be one of them.
         devices.append(f"{request.render_node}:{request.render_node}:rwm")
+        # The graphics queue made Vulkan faster on the R9700 for 1–4 users and long prompts,
+        # and did not change the output (#98).
+        environment["GGML_VK_ALLOW_GRAPHICS_QUEUE"] = "1"
     else:
         devices += ["/dev/dri:/dev/dri:rwm", "/dev/kfd:/dev/kfd:rwm"]
         environment["HIP_VISIBLE_DEVICES"] = index
@@ -319,7 +325,7 @@ def llamacpp_spec(
             # No --n-gpu-layers: llama.cpp's --fit (on by default) puts as much as fits on the
             # GPU and keeps the experts of a large MoE model in host memory (#97).
             "--parallel",
-            str(LLAMACPP_SLOTS),
+            str(request.users),
             "--kv-unified",
             "--jinja",  # the model's own chat template: tool calls and thinking
             "--no-webui",

@@ -291,3 +291,45 @@ def test_layout_of_local_split_files(tmp_path):
     second.write_bytes(file_with_tensors({"blk.1.ffn_up_exps.weight": 128}))
     assert gguf.layout_of_files([str(first), str(second)]) == gguf.Layout(192, 0)
     assert gguf.layout_of_files([str(first), str(tmp_path / "missing.gguf")]) is None
+
+
+# Qwen4-35B-A3B (UD-Q6_K, read from the file on amdai): 40 layers and one MTP layer; every
+# fourth layer has full attention, the others are linear attention (a recurrent state).
+QWEN4_35B = {
+    "general.architecture": "qwen4exp",
+    "qwen4exp.block_count": 41,
+    "qwen4exp.context_length": 1048576,
+    "qwen4exp.embedding_length": 2048,
+    "qwen4exp.attention.head_count": 16,
+    "qwen4exp.attention.head_count_kv": 2,
+    "qwen4exp.attention.key_length": 256,
+    "qwen4exp.attention.value_length": 256,
+    "qwen4exp.attention.indexer.key_length": 128,
+    "qwen4exp.full_attention_interval": 4,
+    "qwen4exp.nextn_predict_layers": 1,
+    "qwen4exp.ssm.conv_kernel": 4,
+    "qwen4exp.ssm.state_size": 128,
+    "qwen4exp.ssm.group_count": 16,
+    "qwen4exp.ssm.inner_size": 4096,
+}
+
+
+def test_linear_attention_state_per_request():
+    """Hybrid models keep a fixed state per request in their linear-attention layers (#98).
+
+    llama.cpp's Mamba sizes, in float32: conv (4 - 1) × (4096 + 2 × 16 × 128) and SSM
+    128 × 4096 values per layer, 30 linear layers (the MTP layer has none).
+    """
+    per_request = 30 * (3 * (4096 + 2 * 16 * 128) + 128 * 4096) * 4
+    assert per_request == 65_863_680  # about 63 MiB
+    four = gguf.shape_from_metadata(QWEN4_35B)
+    twenty = gguf.shape_from_metadata(QWEN4_35B, seqs=20)
+    assert four.layers == 10 and four.state_bytes == 4 * per_request
+    assert twenty.state_bytes == 20 * per_request  # about 1.2 GiB
+    assert twenty.kv_cache(1000) - four.kv_cache(1000) == 16 * per_request
+    assert gguf.shape_from_metadata(QWEN3_8B, seqs=20).state_bytes == 0  # no linear layers
+
+
+def test_sliding_windows_per_request():
+    """Each request keeps its own sliding window (gpt-oss-20b: 128-token windows)."""
+    assert gguf.shape_from_metadata(GPT_OSS_20B, seqs=10).swa_tokens == 1792  # 128 × 10 + 512
