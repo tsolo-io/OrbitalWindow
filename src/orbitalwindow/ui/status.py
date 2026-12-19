@@ -96,7 +96,7 @@ def status_page(request: Request) -> RedirectResponse | None:
     svc = service()
     with frame(auth, "Server status"):
         previous: list[Sample] = []
-        with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             ui.label("Server status").classes("text-h5")
             ui.label(
                 f"How busy the server is right now. Updated every {REFRESH_SECONDS:.0f} seconds "

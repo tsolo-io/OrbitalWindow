@@ -117,7 +117,7 @@ def ai_usage_page(request: Request) -> RedirectResponse | None:
     svc = service()
     with frame(auth, "AI usage"):
         state: dict[str, Any] = {"csv": ""}
-        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             with ui.row().classes("w-full items-center"):
                 ui.label("AI usage").classes("text-h5")
                 ui.space()

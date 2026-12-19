@@ -162,7 +162,7 @@ def ai_page(request: Request) -> RedirectResponse | None:
     svc = service()
     actor = auth.user.name
     with frame(auth, "AI"):
-        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             refresh_session = session_card(auth, svc)
             with ui.row().classes("items-center gap-2"):
                 ui.icon("insights").classes("text-grey-8")

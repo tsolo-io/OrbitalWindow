@@ -53,7 +53,7 @@ def admin_system(request: Request) -> RedirectResponse | None:
         return auth
     svc = service()
     with frame(auth, "System"):
-        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("System").classes("text-h5")
                 with ui.row().classes("gap-2"):

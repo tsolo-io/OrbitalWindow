@@ -90,7 +90,7 @@ def benchmarks_page(request: Request) -> RedirectResponse | None:
         return auth
     svc = service()
     with frame(auth, "Benchmarks"):
-        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             ui.label("AI model benchmarks").classes("text-h5")
             ui.label(EXPLANATION).classes("text-grey-8")
             table = ui.table(columns=COLUMNS, rows=[], row_key="id").classes("w-full")
@@ -147,7 +147,7 @@ def benchmark_report(request: Request, bench_id: int) -> RedirectResponse | None
     svc = service()
     with frame(auth, "Benchmark report"):
         row = svc.get_benchmark(bench_id)
-        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             ui.link("← All benchmarks", "/benchmarks")
             if row is None:
                 ui.label("There is no such benchmark.").classes("text-h6")
