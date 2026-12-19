@@ -92,3 +92,10 @@ The user interface allow the discovery, launch, and benchmark of models.
 """
 differentiators = []
 roadmap = []
+icon = "desktop_windows"
+accent = "navy"
+short_name = "OrbitalWindow"
+stack = [
+    "nicegui",
+]
+brand_dir = "src/orbitalwindow/brand"
