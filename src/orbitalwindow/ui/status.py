@@ -94,216 +94,219 @@ def status_page(request: Request) -> RedirectResponse | None:
     if isinstance(auth, RedirectResponse):
         return auth
     svc = service()
-    frame(auth, "Server status")
-    previous: list[Sample] = []
-    with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-4"):
-        ui.label("Server status").classes("text-h5")
-        ui.label(
-            f"How busy the server is right now. Updated every {REFRESH_SECONDS:.0f} seconds "
-            "while this page is open."
-        ).classes("text-grey-8")
-        body = ui.column().classes("w-full gap-4")
+    with frame(auth, "Server status"):
+        previous: list[Sample] = []
+        with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-4"):
+            ui.label("Server status").classes("text-h5")
+            ui.label(
+                f"How busy the server is right now. Updated every {REFRESH_SECONDS:.0f} seconds "
+                "while this page is open."
+            ).classes("text-grey-8")
+            body = ui.column().classes("w-full gap-4")
 
-        def render(current: Sample | None, error: str, gpus: list) -> None:
-            """Redraw the page from the latest sample (and the one before, for rates).
+            def render(current: Sample | None, error: str, gpus: list) -> None:
+                """Redraw the page from the latest sample (and the one before, for rates).
 
-            Args:
-                current: The latest sample, or None if node-exporter could not be read.
-                error: Why it could not be read.
-                gpus: GPU statistics (empty without NVIDIA or Intel GPUs).
-            """
-            body.clear()
-            with body:
-                if current is None:
-                    with ui.card().classes("w-full border-l-4 border-negative"):
-                        ui.label("Server figures are not available").classes("text-h6")
-                        ui.label(
-                            "OrbitalWindow reads them from Prometheus node-exporter on the "
-                            "server, which isn't reachable. An administrator needs to install "
-                            "and start it (see the admin guide: Installing)."
-                        )
-                        if auth.user.is_admin:
-                            ui.label(f"{svc.node_exporter.url}: {error}").classes(
-                                "text-caption text-negative"
+                Args:
+                    current: The latest sample, or None if node-exporter could not be read.
+                    error: Why it could not be read.
+                    gpus: GPU statistics (empty without NVIDIA or Intel GPUs).
+                """
+                body.clear()
+                with body:
+                    if current is None:
+                        with ui.card().classes("w-full border-l-4 border-negative"):
+                            ui.label("Server figures are not available").classes("text-h6")
+                            ui.label(
+                                "OrbitalWindow reads them from Prometheus node-exporter on the "
+                                "server, which isn't reachable. An administrator needs to install "
+                                "and start it (see the admin guide: Installing)."
                             )
-                else:
-                    overview(current)
-                rate = rates(previous[0], current) if previous and current else None
-                if current is not None:
-                    usage(current, rate)
-                if gpus:
-                    gpu_card(gpus)
-                temperatures(current.temperatures if current else (), gpus)
-                if current is not None:
-                    traffic(rate)
+                            if auth.user.is_admin:
+                                ui.label(f"{svc.node_exporter.url}: {error}").classes(
+                                    "text-caption text-negative"
+                                )
+                    else:
+                        overview(current)
+                    rate = rates(previous[0], current) if previous and current else None
+                    if current is not None:
+                        usage(current, rate)
+                    if gpus:
+                        gpu_card(gpus)
+                    temperatures(current.temperatures if current else (), gpus)
+                    if current is not None:
+                        traffic(rate)
 
-        def overview(current: Sample) -> None:
-            """Add the host name, uptime and load card.
+            def overview(current: Sample) -> None:
+                """Add the host name, uptime and load card.
 
-            Args:
-                current: The latest sample.
-            """
-            with ui.card().classes("w-full"):
-                ui.label(current.hostname or "Server").classes("text-h6")
-                ui.label(
-                    f"{current.os_name} · up {duration(current.uptime)} · {current.cpus} CPUs"
-                ).classes("text-grey-8")
-                if current.load:
-                    one, five, fifteen = current.load
-                    busy = one / current.cpus if current.cpus else 0
-                    word = "quiet" if busy < 0.5 else "busy" if busy < 1 else "overloaded"
+                Args:
+                    current: The latest sample.
+                """
+                with ui.card().classes("w-full"):
+                    ui.label(current.hostname or "Server").classes("text-h6")
                     ui.label(
-                        f"Load {one:.2f} · {five:.2f} · {fifteen:.2f} (1, 5 and 15 minutes): {word}"
-                    ).classes("text-body1")
+                        f"{current.os_name} · up {duration(current.uptime)} · {current.cpus} CPUs"
+                    ).classes("text-grey-8")
+                    if current.load:
+                        one, five, fifteen = current.load
+                        busy = one / current.cpus if current.cpus else 0
+                        word = "quiet" if busy < 0.5 else "busy" if busy < 1 else "overloaded"
+                        ui.label(
+                            f"Load {one:.2f} · {five:.2f} · {fifteen:.2f} (1, 5 and 15 minutes): "
+                            f"{word}"
+                        ).classes("text-body1")
 
-        def usage(current: Sample, rate) -> None:
-            """Add the CPU, memory and disk space card.
+            def usage(current: Sample, rate) -> None:
+                """Add the CPU, memory and disk space card.
 
-            Args:
-                current: The latest sample.
-                rate: Rates since the previous sample, or None on the first read.
-            """
-            with ui.card().classes("w-full gap-3"):
-                ui.label("Usage").classes("text-h6")
-                if rate is not None:
-                    bar("CPU", rate.cpu, f"{current.cpus} CPUs")
-                else:
-                    ui.label("CPU: measuring…").classes("text-body2 text-grey-7")
-                if current.mem_total and current.mem_available is not None:
-                    used = current.mem_total - current.mem_available
-                    bar(
-                        "Memory",
-                        used / current.mem_total,
-                        f"{size(used)} used of {size(current.mem_total)}",
-                    )
-                if current.swap_total:
-                    swap_used = current.swap_total - (current.swap_free or 0)
-                    bar(
-                        "Swap",
-                        swap_used / current.swap_total,
-                        f"{size(swap_used)} used of {size(current.swap_total)}",
-                    )
-                for fs in current.filesystems:
-                    bar(
-                        f"Disk {fs.mountpoint}",
-                        fs.used_fraction,
-                        f"{size(fs.avail)} free of {size(fs.size)} ({fs.device})",
-                    )
-
-        def gpu_card(gpus: list) -> None:
-            """Add the GPU card.
-
-            Args:
-                gpus: GPU statistics.
-            """
-            with ui.card().classes("w-full gap-3"):
-                ui.label("GPUs").classes("text-h6")
-                for gpu in gpus:
-                    bar(f"GPU {gpu.index}: {gpu.name}", gpu.util_percent / 100, "load")
-                    bar(
-                        f"GPU {gpu.index} memory",
-                        gpu.mem_used / gpu.mem_total if gpu.mem_total else 0,
-                        f"{size(gpu.mem_used)} used of {size(gpu.mem_total)}",
-                    )
-
-        def temperatures(chips: tuple[ChipTemp, ...], gpus: list) -> None:
-            """Add the temperatures card (left out when the server reports none).
-
-            Args:
-                chips: hwmon chips from node-exporter.
-                gpus: GPU statistics. Their temperatures replace the hwmon GPU chips.
-            """
-            if any(gpu.temperature is not None for gpu in gpus):
-                chips = tuple(chip for chip in chips if not chip.label.startswith(GPU_CHIP_LABELS))
-            rows = [
-                (
-                    chip.label,
-                    chip.average,
-                    chip.level,
-                    " · ".join(
-                        part
-                        for part in (
-                            f"average of {chip.sensors} sensors" if chip.sensors > 1 else "",
-                            f"hottest {chip.hottest:.0f} °C" if chip.sensors > 1 else "",
-                            f"critical at {chip.critical:.0f} °C" if chip.critical else "",
+                Args:
+                    current: The latest sample.
+                    rate: Rates since the previous sample, or None on the first read.
+                """
+                with ui.card().classes("w-full gap-3"):
+                    ui.label("Usage").classes("text-h6")
+                    if rate is not None:
+                        bar("CPU", rate.cpu, f"{current.cpus} CPUs")
+                    else:
+                        ui.label("CPU: measuring…").classes("text-body2 text-grey-7")
+                    if current.mem_total and current.mem_available is not None:
+                        used = current.mem_total - current.mem_available
+                        bar(
+                            "Memory",
+                            used / current.mem_total,
+                            f"{size(used)} used of {size(current.mem_total)}",
                         )
-                        if part
-                    ),
-                )
-                for chip in chips
-            ] + [
-                (
-                    f"GPU {gpu.index}: {gpu.name}",
-                    gpu.temperature,
-                    temperature_level(gpu.temperature, gpu.slowdown),
-                    f"slows down at {gpu.slowdown} °C" if gpu.slowdown else "",
-                )
-                for gpu in gpus
-                if gpu.temperature is not None
-            ]
-            if not rows:
-                return
-            with ui.card().classes("w-full gap-2"):
-                ui.label("Temperatures").classes("text-h6")
-                for label, degrees, level, detail in rows:
-                    with ui.row().classes("w-full items-baseline gap-x-3 gap-y-0"):
-                        ui.label(label).classes("text-body1 w-64 shrink-0")
-                        ui.label(f"{degrees:.0f} °C{TEMP_WORDS[level]}").classes(
-                            f"text-body1 text-weight-medium w-28 shrink-0 {TEMP_COLORS[level]}"
+                    if current.swap_total:
+                        swap_used = current.swap_total - (current.swap_free or 0)
+                        bar(
+                            "Swap",
+                            swap_used / current.swap_total,
+                            f"{size(swap_used)} used of {size(current.swap_total)}",
                         )
-                        ui.label(detail).classes("text-caption text-grey-7")
+                    for fs in current.filesystems:
+                        bar(
+                            f"Disk {fs.mountpoint}",
+                            fs.used_fraction,
+                            f"{size(fs.avail)} free of {size(fs.size)} ({fs.device})",
+                        )
 
-        def traffic(rate) -> None:
-            """Add the disk and network traffic card.
+            def gpu_card(gpus: list) -> None:
+                """Add the GPU card.
 
-            Args:
-                rate: Rates since the previous sample, or None on the first read.
-            """
-            with ui.card().classes("w-full"):
-                ui.label("Disk and network traffic").classes("text-h6")
-                if rate is None:
-                    ui.label("Measuring…").classes("text-grey-7")
-                    return
+                Args:
+                    gpus: GPU statistics.
+                """
+                with ui.card().classes("w-full gap-3"):
+                    ui.label("GPUs").classes("text-h6")
+                    for gpu in gpus:
+                        bar(f"GPU {gpu.index}: {gpu.name}", gpu.util_percent / 100, "load")
+                        bar(
+                            f"GPU {gpu.index} memory",
+                            gpu.mem_used / gpu.mem_total if gpu.mem_total else 0,
+                            f"{size(gpu.mem_used)} used of {size(gpu.mem_total)}",
+                        )
+
+            def temperatures(chips: tuple[ChipTemp, ...], gpus: list) -> None:
+                """Add the temperatures card (left out when the server reports none).
+
+                Args:
+                    chips: hwmon chips from node-exporter.
+                    gpus: GPU statistics. Their temperatures replace the hwmon GPU chips.
+                """
+                if any(gpu.temperature is not None for gpu in gpus):
+                    chips = tuple(
+                        chip for chip in chips if not chip.label.startswith(GPU_CHIP_LABELS)
+                    )
                 rows = [
-                    {
-                        "device": f"Disk {disk.name}",
-                        "in": f"{size(disk.read)}/s read",
-                        "out": f"{size(disk.write)}/s written",
-                        "busy": f"{disk.busy * 100:.0f} % busy",
-                    }
-                    for disk in rate.disks
+                    (
+                        chip.label,
+                        chip.average,
+                        chip.level,
+                        " · ".join(
+                            part
+                            for part in (
+                                f"average of {chip.sensors} sensors" if chip.sensors > 1 else "",
+                                f"hottest {chip.hottest:.0f} °C" if chip.sensors > 1 else "",
+                                f"critical at {chip.critical:.0f} °C" if chip.critical else "",
+                            )
+                            if part
+                        ),
+                    )
+                    for chip in chips
                 ] + [
-                    {
-                        "device": f"Network {net.name}",
-                        "in": f"{size(net.read)}/s in",
-                        "out": f"{size(net.write)}/s out",
-                        "busy": "",
-                    }
-                    for net in rate.networks
+                    (
+                        f"GPU {gpu.index}: {gpu.name}",
+                        gpu.temperature,
+                        temperature_level(gpu.temperature, gpu.slowdown),
+                        f"slows down at {gpu.slowdown} °C" if gpu.slowdown else "",
+                    )
+                    for gpu in gpus
+                    if gpu.temperature is not None
                 ]
-                columns = [
-                    {"name": key, "label": "", "field": key, "align": "left"}
-                    for key in ("device", "in", "out", "busy")
-                ]
-                ui.table(columns=columns, rows=rows, row_key="device").props(
-                    "flat dense hide-header hide-bottom"
-                ).classes("w-full")
-
-        async def refresh() -> None:
-            """Read node-exporter and the GPU numbers once and redraw."""
-            error = ""
-            try:
-                current = await run.io_bound(svc.node_exporter.read)
-            except NodeExporterError as exc:
-                current, error = None, str(exc)
-            else:
-                if current is None:  # None: the page closed or the app is stopping
+                if not rows:
                     return
-            gpus = await run.io_bound(svc.gpus.stats)
-            render(current, error, gpus)
-            if current is not None:
-                previous[:] = [current]
+                with ui.card().classes("w-full gap-2"):
+                    ui.label("Temperatures").classes("text-h6")
+                    for label, degrees, level, detail in rows:
+                        with ui.row().classes("w-full items-baseline gap-x-3 gap-y-0"):
+                            ui.label(label).classes("text-body1 w-64 shrink-0")
+                            ui.label(f"{degrees:.0f} °C{TEMP_WORDS[level]}").classes(
+                                f"text-body1 text-weight-medium w-28 shrink-0 {TEMP_COLORS[level]}"
+                            )
+                            ui.label(detail).classes("text-caption text-grey-7")
 
-        ui.timer(REFRESH_SECONDS, guarded(auth, refresh))
-        ui.timer(0.1, guarded(auth, refresh), once=True)
-    return None
+            def traffic(rate) -> None:
+                """Add the disk and network traffic card.
+
+                Args:
+                    rate: Rates since the previous sample, or None on the first read.
+                """
+                with ui.card().classes("w-full"):
+                    ui.label("Disk and network traffic").classes("text-h6")
+                    if rate is None:
+                        ui.label("Measuring…").classes("text-grey-7")
+                        return
+                    rows = [
+                        {
+                            "device": f"Disk {disk.name}",
+                            "in": f"{size(disk.read)}/s read",
+                            "out": f"{size(disk.write)}/s written",
+                            "busy": f"{disk.busy * 100:.0f} % busy",
+                        }
+                        for disk in rate.disks
+                    ] + [
+                        {
+                            "device": f"Network {net.name}",
+                            "in": f"{size(net.read)}/s in",
+                            "out": f"{size(net.write)}/s out",
+                            "busy": "",
+                        }
+                        for net in rate.networks
+                    ]
+                    columns = [
+                        {"name": key, "label": "", "field": key, "align": "left"}
+                        for key in ("device", "in", "out", "busy")
+                    ]
+                    ui.table(columns=columns, rows=rows, row_key="device").props(
+                        "flat dense hide-header hide-bottom"
+                    ).classes("w-full")
+
+            async def refresh() -> None:
+                """Read node-exporter and the GPU numbers once and redraw."""
+                error = ""
+                try:
+                    current = await run.io_bound(svc.node_exporter.read)
+                except NodeExporterError as exc:
+                    current, error = None, str(exc)
+                else:
+                    if current is None:  # None: the page closed or the app is stopping
+                        return
+                gpus = await run.io_bound(svc.gpus.stats)
+                render(current, error, gpus)
+                if current is not None:
+                    previous[:] = [current]
+
+            ui.timer(REFRESH_SECONDS, guarded(auth, refresh))
+            ui.timer(0.1, guarded(auth, refresh), once=True)
+        return None

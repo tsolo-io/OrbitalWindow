@@ -58,19 +58,19 @@ def dashboard(request: Request, pw: str = "") -> RedirectResponse | None:
     auth = authenticate(request)
     if isinstance(auth, RedirectResponse):
         return auth
-    frame(auth, "My desktop")
-    if pw in PW_MESSAGES:
-        text, kind = PW_MESSAGES[pw]
-        ui.notify(text, type=kind, timeout=8000)
-    with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
-        desktop_card(auth)
-        code_card(auth)
-        ai_card(auth)
-        software_card(auth)
-        ssh_card(auth)
-        files_card(auth)
-        password_card()
-    return None
+    with frame(auth, "My desktop"):
+        if pw in PW_MESSAGES:
+            text, kind = PW_MESSAGES[pw]
+            ui.notify(text, type=kind, timeout=8000)
+        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
+            desktop_card(auth)
+            code_card(auth)
+            ai_card(auth)
+            software_card(auth)
+            ssh_card(auth)
+            files_card(auth)
+            password_card()
+        return None
 
 
 def desktop_card(auth: PageAuth) -> None:
@@ -738,24 +738,25 @@ def desktop_redirect(request: Request, name: str, rest: str = "") -> RedirectRes
         path = svc.desktops.current_path(name)
         if path and not request.url.path.startswith(path):
             return RedirectResponse(path, status_code=303)
-    frame(auth, "Desktop not running")
-    with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"), ui.card().classes("w-full"):
-        if own:
-            ui.label("Your desktop is not running.").classes("text-h6")
-            ui.label(
-                "Start it from your dashboard. This page opens your desktop by itself as soon as "
-                "it is running."
-            )
+    with frame(auth, "Desktop not running"):
+        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"), ui.card().classes("w-full"):
+            if own:
+                ui.label("Your desktop is not running.").classes("text-h6")
+                ui.label(
+                    "Start it from your dashboard. This page opens your desktop by itself as soon "
+                    "as "
+                    "it is running."
+                )
 
-            async def wait_for_desktop() -> None:
-                """Go to the desktop's current path once it is running."""
-                if await run.io_bound(svc.desktop_state, auth.user.id) is DesktopState.RUNNING:
-                    path = await run.io_bound(svc.desktops.current_path, name)
-                    if path:
-                        ui.navigate.to(path)
+                async def wait_for_desktop() -> None:
+                    """Go to the desktop's current path once it is running."""
+                    if await run.io_bound(svc.desktop_state, auth.user.id) is DesktopState.RUNNING:
+                        path = await run.io_bound(svc.desktops.current_path, name)
+                        if path:
+                            ui.navigate.to(path)
 
-            ui.timer(3.0, guarded(auth, wait_for_desktop))
-        else:
-            ui.label("This desktop is not available.").classes("text-h6")
-        ui.button("Go to my dashboard", on_click=lambda: ui.navigate.to("/")).props("no-caps")
-    return None
+                ui.timer(3.0, guarded(auth, wait_for_desktop))
+            else:
+                ui.label("This desktop is not available.").classes("text-h6")
+            ui.button("Go to my dashboard", on_click=lambda: ui.navigate.to("/")).props("no-caps")
+        return None

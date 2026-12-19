@@ -64,3 +64,4 @@ Status is one of *proposed*, *accepted*, *superseded by NNNN*.
 | [0048](0048-amd-gpu-numbers-from-sysfs.md) | AMD GPU numbers: read from the amdgpu driver's sysfs files | accepted |
 | [0049](0049-ai-usage-from-the-gateway.md) | AI usage: read from the LLM gateway when the page opens | proposed |
 | [0050](0050-amd-llama-cpp-backend-and-users.md) | llama.cpp on AMD: ROCm by default, and a setting for the users at the same time | proposed |
+| [0051](0051-tsolo-brand-page-frame.md) | The Tsolo brand gives the page frame | proposed |

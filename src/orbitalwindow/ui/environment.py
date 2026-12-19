@@ -25,11 +25,11 @@ def environment_page(request: Request) -> RedirectResponse | None:
     auth = authenticate(request)
     if isinstance(auth, RedirectResponse):
         return auth
-    frame(auth, "Environment variables")
-    with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
-        ui.link("← My desktop", "/").classes("text-sm")
-        environment_card(auth)
-    return None
+    with frame(auth, "Environment variables"):
+        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
+            ui.link("← My desktop", "/").classes("text-sm")
+            environment_card(auth)
+        return None
 
 
 def environment_card(auth: PageAuth) -> None:

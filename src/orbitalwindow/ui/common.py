@@ -7,7 +7,8 @@
 import functools
 import inspect
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, tzinfo
 from typing import Any
 from urllib.parse import quote
@@ -18,6 +19,7 @@ from fastapi.responses import RedirectResponse
 from nicegui import ui
 
 from ..auth import COOKIE_NAME, SessionUser
+from ..brand.brand_ui import NavItem, page_frame
 from ..service import Service
 
 log = logging.getLogger(__name__)
@@ -155,53 +157,70 @@ def post_button(label: str, action: str, *, icon: str | None = None, flat: bool 
         label: Button text.
         action: URL the form posts to.
         icon: Optional icon name.
-        flat: Whether to style the button flat and white (for the header).
+        flat: Whether to style the button flat (for the header, which gives it the text colour).
     """
     with ui.element("form").props(f'method=post action="{action}"'):
         btn = ui.button(label, icon=icon).props("type=submit no-caps")
         if flat:
-            btn.props("flat color=white")
+            btn.props("flat")
 
 
-def frame(auth: PageAuth, title: str) -> None:
-    """Add the header with navigation. Call at the top of every logged-in page.
+# The admin pages: one "Admin" menu in the header.
+ADMIN_LINKS = (
+    ("Users", "/admin/users"),
+    ("Desktops", "/admin/images"),
+    ("Add-ons", "/admin/addons"),
+    ("Groups", "/admin/groups"),
+    ("Settings", "/admin/settings"),
+    ("Backups", "/admin/backups"),
+    ("System", "/admin/system"),
+)
+
+
+@contextmanager
+def frame(auth: PageAuth, title: str) -> Iterator[ui.column]:
+    """The Tsolo brand frame of a logged-in page: header with navigation, content and footer.
+
+    Use it as ``with frame(auth, title):`` and build the page inside the block. Admins also get
+    the "Admin" menu, and the backup warning above the content when there is one.
 
     Args:
-        auth: Session of the page; admins also get the admin links.
+        auth: Session of the page.
         title: Page title shown in the browser tab.
+
+    Yields:
+        The content column of the page.
     """
-    ui.page_title(f"{title} · OrbitalWindow")
-    ui.colors(primary="#1f4e79")
-    with ui.header().classes("items-center justify-between px-4 py-2"):
-        with ui.row().classes("items-center gap-4"):
-            ui.link("OrbitalWindow", "/").classes("text-lg font-bold text-white no-underline")
-            ui.link("My desktop", "/").classes("text-white no-underline")
-            if auth.user.is_admin:
-                for text, url in (
-                    ("Users", "/admin/users"),
-                    ("Desktops", "/admin/images"),
-                    ("Add-ons", "/admin/addons"),
-                    ("Groups", "/admin/groups"),
-                    ("Settings", "/admin/settings"),
-                    ("Backups", "/admin/backups"),
-                    ("System", "/admin/system"),
-                ):
-                    ui.link(text, url).classes("text-white no-underline")
-            if auth.user.can_manage_ai:
-                ui.link("AI", "/ai").classes("text-white no-underline")
-        with ui.row().classes("items-center gap-2"):
-            ui.link("Benchmarks", "/benchmarks").classes("text-white no-underline mr-2")
-            ui.link("Server status", "/status").classes("text-white no-underline mr-2")
-            ui.link("Help", "/help").classes("text-white no-underline mr-2")
-            ui.label(auth.user.display_name).classes("text-white")
-            post_button("Log out", "/auth/logout", icon="logout")
+    nav: list[NavItem] = [("My desktop", "/")]
     if auth.user.is_admin:
-        warning = service().backups.warning()
-        if warning:
-            with ui.row().classes("w-full items-center gap-2 px-4 py-2 bg-orange-1 text-orange-10"):
-                ui.icon("warning")
-                ui.label(warning)
-                ui.link("Backups", "/admin/backups")
+        nav.append(("Admin", list(ADMIN_LINKS)))
+    if auth.user.can_manage_ai:
+        nav.append(("AI", "/ai"))
+    nav += [("Benchmarks", "/benchmarks"), ("Server status", "/status"), ("Help", "/help")]
+
+    def actions() -> None:
+        """A menu with the user's name on the right of the header; it holds "Log out"."""
+        with (
+            ui.button(auth.user.display_name, icon="account_circle")
+            .props('flat no-caps dense icon-right="expand_more"')
+            .classes("ow-user-menu"),
+            ui.menu(),
+        ):
+            post_button("Log out", "/auth/logout", icon="logout")
+
+    warning = service().backups.warning() if auth.user.is_admin else None
+
+    def banner() -> None:
+        """The backup warning above the content."""
+        with ui.row().classes(
+            "w-full items-center gap-2 px-4 py-2 rounded-borders bg-orange-1 text-orange-10"
+        ):
+            ui.icon("warning")
+            ui.label(warning or "")
+            ui.link("Backups", "/admin/backups")
+
+    with page_frame(title, nav=nav, actions=actions, banner=banner if warning else None) as content:
+        yield content
 
 
 def guarded(auth: PageAuth, fn: Callable[..., Any]) -> Callable[..., Any]:
