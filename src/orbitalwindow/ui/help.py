@@ -53,13 +53,15 @@ def help_page(request: Request, slug: str = "") -> RedirectResponse | None:
         "context": str(state.context) if running and state.context else "32768",
     }
     with frame(auth, page.title):
-        with ui.row().classes("w-full max-w-6xl mx-auto p-4 no-wrap items-start gap-6"):
+        with ui.row().classes("w-full p-4 no-wrap items-start gap-6"):
             with ui.column().classes("w-56 shrink-0 gap-1"):
                 ui.label("User guide").classes("text-subtitle1 font-medium")
                 for entry in pages:
                     link = ui.link(entry.title, f"/help/{entry.slug}").classes("no-underline")
                     if entry is page:
                         link.classes("font-bold")
-            with ui.card().classes("grow"):
+            # Text lines across a wide screen are hard to read: the narrow brand width, next to
+            # the menu (not in the centre).
+            with ui.card().classes("grow brand-content--narrow").style("margin-left: 0"):
                 ui.markdown(render(page, values)).classes("w-full")
         return None

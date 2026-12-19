@@ -30,7 +30,7 @@ def admin_addons(request: Request) -> RedirectResponse | None:
     svc = service()
     actor = auth.user.name
     with frame(auth, "Add-ons"):
-        with ui.column().classes("w-full max-w-5xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("Add-ons").classes("text-h5")
                 reload_btn = ui.button("Reload add-ons", icon="refresh").props("no-caps")

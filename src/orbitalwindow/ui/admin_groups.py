@@ -39,7 +39,7 @@ def admin_groups(request: Request) -> RedirectResponse | None:
         return auth
     svc = service()
     with frame(auth, "Groups"):
-        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("Groups").classes("text-h5")
                 add_btn = ui.button("Add group", icon="group_add").props("no-caps")

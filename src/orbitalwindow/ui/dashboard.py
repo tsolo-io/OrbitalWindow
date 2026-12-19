@@ -62,7 +62,10 @@ def dashboard(request: Request, pw: str = "") -> RedirectResponse | None:
         if pw in PW_MESSAGES:
             text, kind = PW_MESSAGES[pw]
             ui.notify(text, type=kind, timeout=8000)
-        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
+        # One column on a small screen, two on a wide one: full-width cards are hard to read.
+        with ui.element("div").classes(
+            "w-full p-4 grid grid-cols-1 xl:grid-cols-2 gap-4 items-start"
+        ):
             desktop_card(auth)
             code_card(auth)
             ai_card(auth)
@@ -739,7 +742,10 @@ def desktop_redirect(request: Request, name: str, rest: str = "") -> RedirectRes
         if path and not request.url.path.startswith(path):
             return RedirectResponse(path, status_code=303)
     with frame(auth, "Desktop not running"):
-        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"), ui.card().classes("w-full"):
+        with (
+            ui.column().classes("w-full brand-content--narrow p-4 gap-4"),
+            ui.card().classes("w-full"),
+        ):
             if own:
                 ui.label("Your desktop is not running.").classes("text-h6")
                 ui.label(

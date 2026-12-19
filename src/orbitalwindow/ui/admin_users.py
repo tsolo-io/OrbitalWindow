@@ -168,7 +168,7 @@ def admin_users(request: Request) -> RedirectResponse | None:
         return auth
     svc = service()
     with frame(auth, "Users"):
-        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             with ui.row().classes("w-full items-center justify-between"):
                 ui.label("Users").classes("text-h5")
                 add_btn = ui.button("Add user", icon="person_add").props("no-caps")

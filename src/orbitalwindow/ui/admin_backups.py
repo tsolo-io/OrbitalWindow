@@ -31,7 +31,7 @@ def admin_backups(request: Request) -> RedirectResponse | None:
     backups = service().backups
     config = backups.config()
     with frame(auth, "Backups"):
-        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full brand-content--narrow p-4 gap-4"):
             ui.label("Backups").classes("text-h5")
             ui.label(
                 "A backup holds the databases (users, settings, chat), the server's certificate "

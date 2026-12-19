@@ -26,7 +26,7 @@ def environment_page(request: Request) -> RedirectResponse | None:
     if isinstance(auth, RedirectResponse):
         return auth
     with frame(auth, "Environment variables"):
-        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full brand-content--narrow p-4 gap-4"):
             ui.link("← My desktop", "/").classes("text-sm")
             environment_card(auth)
         return None

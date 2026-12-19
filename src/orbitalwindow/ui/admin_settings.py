@@ -37,7 +37,7 @@ def admin_settings(request: Request) -> RedirectResponse | None:
     svc = service()
     current = svc.get_settings()
     with frame(auth, "Settings"):
-        with ui.column().classes("w-full max-w-3xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full brand-content--narrow p-4 gap-4"):
             ui.label("Settings").classes("text-h5")
             with ui.card().classes("w-full"):
                 ui.label("Defaults for new users").classes("text-h6")

@@ -43,7 +43,7 @@ def admin_images(request: Request) -> RedirectResponse | None:
     svc = service()
     actor = auth.user.name
     with frame(auth, "Desktops"):
-        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+        with ui.column().classes("w-full p-4 gap-4"):
             ui.label("Desktops").classes("text-h5")
             ui.label(
                 "Each desktop is a LinuxServer webtop image (for example ubuntu-xfce, ubuntu-kde "
