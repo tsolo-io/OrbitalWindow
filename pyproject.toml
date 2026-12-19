@@ -79,7 +79,7 @@ asyncio_default_fixture_loop_scope = "function"
 extend-ignore-re = ["(?s)(#|//)\\s*spellchecker:off.*?\\n\\s*(#|//)\\s*spellchecker:on"]
 
 [tool.portfolio]
-title = "Orbitalwindow"
+title = "OrbitalWindow"
 summary = """
 OrbitalWindow makes it possible for users to easily run multiple desktop environments on a server
 the users needs no special software to access thier desktops.
@@ -94,7 +94,6 @@ differentiators = []
 roadmap = []
 icon = "desktop_windows"
 accent = "navy"
-short_name = "OrbitalWindow"
 stack = [
     "nicegui",
 ]
