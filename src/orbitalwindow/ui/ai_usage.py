@@ -115,82 +115,82 @@ def ai_usage_page(request: Request) -> RedirectResponse | None:
     if isinstance(auth, RedirectResponse):
         return auth
     svc = service()
-    frame(auth, "AI usage")
-    state: dict[str, Any] = {"csv": ""}
-    with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
-        with ui.row().classes("w-full items-center"):
-            ui.label("AI usage").classes("text-h5")
-            ui.space()
-            ui.link("Back to AI", "/ai")
-        ui.label(NOTE).classes("text-grey-8")
-        error = ui.label().classes("text-negative")
-        error.set_visibility(False)
+    with frame(auth, "AI usage"):
+        state: dict[str, Any] = {"csv": ""}
+        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+            with ui.row().classes("w-full items-center"):
+                ui.label("AI usage").classes("text-h5")
+                ui.space()
+                ui.link("Back to AI", "/ai")
+            ui.label(NOTE).classes("text-grey-8")
+            error = ui.label().classes("text-negative")
+            error.set_visibility(False)
 
-        with ui.card().classes("w-full"):
-            ui.label(f"Last {usage.HISTORY_DAYS} days").classes("text-h6")
-            chart = ui.echart(chart_options([])).classes("w-full h-64")
-            totals = ui.label().classes("text-body2")
+            with ui.card().classes("w-full"):
+                ui.label(f"Last {usage.HISTORY_DAYS} days").classes("text-h6")
+                chart = ui.echart(chart_options([])).classes("w-full h-64")
+                totals = ui.label().classes("text-body2")
 
-        with ui.row().classes("w-full items-center gap-4"):
-            period = ui.toggle(list(usage.PERIODS), value="7 days").props("no-caps")
-            ui.label(TOKEN_HELP).classes("text-caption text-grey-7")
-            ui.space()
-            ui.button(
-                "Download CSV",
-                icon="download",
-                on_click=lambda: ui.download.content(state["csv"], "ai-usage.csv", "text/csv"),
-            ).props("no-caps outline")
+            with ui.row().classes("w-full items-center gap-4"):
+                period = ui.toggle(list(usage.PERIODS), value="7 days").props("no-caps")
+                ui.label(TOKEN_HELP).classes("text-caption text-grey-7")
+                ui.space()
+                ui.button(
+                    "Download CSV",
+                    icon="download",
+                    on_click=lambda: ui.download.content(state["csv"], "ai-usage.csv", "text/csv"),
+                ).props("no-caps outline")
 
-        tables = {}
-        for key, title, first in (
-            ("user", "Per user", "User"),
-            ("model", "Per model", "Model"),
-            ("endpoint", "Per endpoint", "Endpoint"),
-        ):
-            ui.label(title).classes("text-h6")
-            tables[key] = ui.table(columns=columns(first), rows=[], row_key="name").classes(
+            tables = {}
+            for key, title, first in (
+                ("user", "Per user", "User"),
+                ("model", "Per model", "Model"),
+                ("endpoint", "Per endpoint", "Endpoint"),
+            ):
+                ui.label(title).classes("text-h6")
+                tables[key] = ui.table(columns=columns(first), rows=[], row_key="name").classes(
+                    "w-full"
+                )
+            ui.label("Failed requests").classes("text-h6")
+            failed = ui.table(columns=FAILED_COLUMNS, rows=[], row_key="i", pagination=20).classes(
                 "w-full"
             )
-        ui.label("Failed requests").classes("text-h6")
-        failed = ui.table(columns=FAILED_COLUMNS, rows=[], row_key="i", pagination=20).classes(
-            "w-full"
-        )
 
-        async def refresh() -> None:
-            """Read the report from the gateway and show it."""
-            days = usage.PERIODS[period.value]
-            result = await run.io_bound(svc.ai_usage, days)
-            if result is None:  # the page closed or the app is stopping
-                return
-            report, failures, problem = result
-            error.set_text(problem)
-            error.set_visibility(bool(problem))
-            if report is None:
-                return
-            chart.options.clear()
-            chart.options.update(chart_options(report.days))
-            chart.update()
-            history = usage.Totals()
-            for _, day in report.days:
-                history.requests += day.requests
-                history.failed += day.failed
-                history.tokens_in += day.tokens_in
-                history.tokens_out += day.tokens_out
-            totals.set_text(
-                f"{history.requests:,} requests ({history.failed:,} failed) · "
-                f"{history.tokens_in:,} tokens in · {history.tokens_out:,} tokens out"
-            )
-            tables["user"].rows = usage.table_rows(report.by_user, report.total)
-            tables["model"].rows = usage.table_rows(report.by_model, report.total)
-            tables["endpoint"].rows = usage.table_rows(report.by_endpoint, report.total)
-            failed.rows = [
-                row | {"i": index, "time": shown_time(row["time"])}
-                for index, row in enumerate(failures)
-            ]
-            for table in [*tables.values(), failed]:
-                table.update()
-            state["csv"] = usage.to_csv(report)
+            async def refresh() -> None:
+                """Read the report from the gateway and show it."""
+                days = usage.PERIODS[period.value]
+                result = await run.io_bound(svc.ai_usage, days)
+                if result is None:  # the page closed or the app is stopping
+                    return
+                report, failures, problem = result
+                error.set_text(problem)
+                error.set_visibility(bool(problem))
+                if report is None:
+                    return
+                chart.options.clear()
+                chart.options.update(chart_options(report.days))
+                chart.update()
+                history = usage.Totals()
+                for _, day in report.days:
+                    history.requests += day.requests
+                    history.failed += day.failed
+                    history.tokens_in += day.tokens_in
+                    history.tokens_out += day.tokens_out
+                totals.set_text(
+                    f"{history.requests:,} requests ({history.failed:,} failed) · "
+                    f"{history.tokens_in:,} tokens in · {history.tokens_out:,} tokens out"
+                )
+                tables["user"].rows = usage.table_rows(report.by_user, report.total)
+                tables["model"].rows = usage.table_rows(report.by_model, report.total)
+                tables["endpoint"].rows = usage.table_rows(report.by_endpoint, report.total)
+                failed.rows = [
+                    row | {"i": index, "time": shown_time(row["time"])}
+                    for index, row in enumerate(failures)
+                ]
+                for table in [*tables.values(), failed]:
+                    table.update()
+                state["csv"] = usage.to_csv(report)
 
-        period.on_value_change(guarded(auth, refresh))
-        ui.timer(0.1, guarded(auth, refresh), once=True)
-    return None
+            period.on_value_change(guarded(auth, refresh))
+            ui.timer(0.1, guarded(auth, refresh), once=True)
+        return None

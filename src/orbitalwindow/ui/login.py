@@ -10,6 +10,7 @@ from nicegui import ui
 
 from ..api import safe_next
 from ..auth import COOKIE_NAME
+from ..brand.brand_ui import page_frame
 from .common import form_input, service
 
 ERRORS = {
@@ -35,11 +36,8 @@ def login_page(request: Request, error: str = "", next: str = "/") -> RedirectRe
     if service().sessions.resolve(request.cookies.get(COOKIE_NAME)):
         return RedirectResponse(target, status_code=303)
 
-    ui.page_title("Log in · OrbitalWindow")
-    ui.colors(primary="#1f4e79")
-    with ui.column().classes("absolute-center items-center gap-4"):
-        ui.label("OrbitalWindow").classes("text-3xl font-bold text-primary")
-        ui.label("Your research desktop in the browser").classes("text-grey-8")
+    with page_frame("Log in"), ui.column().classes("w-full items-center gap-4 q-mt-xl"):
+        ui.label("Your research desktop in the browser").classes("text-h6")
         with ui.card().classes("w-80"):
             if error in ERRORS:
                 ui.label(ERRORS[error]).classes("text-negative")

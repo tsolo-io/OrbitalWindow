@@ -30,9 +30,9 @@ def help_page(request: Request, slug: str = "") -> RedirectResponse | None:
     svc = service()
     pages = list_pages(svc.settings.help_dir)
     if not pages:
-        frame(auth, "Help")
-        ui.label("The user guide is not installed.").classes("p-4")
-        return None
+        with frame(auth, "Help"):
+            ui.label("The user guide is not installed.").classes("p-4")
+            return None
     page = next((p for p in pages if p.slug == slug), pages[0])
     host = svc.public_hostname()
     name = auth.user.name
@@ -52,14 +52,14 @@ def help_page(request: Request, slug: str = "") -> RedirectResponse | None:
         "model": state.repo if running else "<the model name on the dashboard>",
         "context": str(state.context) if running and state.context else "32768",
     }
-    frame(auth, page.title)
-    with ui.row().classes("w-full max-w-6xl mx-auto p-4 no-wrap items-start gap-6"):
-        with ui.column().classes("w-56 shrink-0 gap-1"):
-            ui.label("User guide").classes("text-subtitle1 font-medium")
-            for entry in pages:
-                link = ui.link(entry.title, f"/help/{entry.slug}").classes("no-underline")
-                if entry is page:
-                    link.classes("font-bold")
-        with ui.card().classes("grow"):
-            ui.markdown(render(page, values)).classes("w-full")
-    return None
+    with frame(auth, page.title):
+        with ui.row().classes("w-full max-w-6xl mx-auto p-4 no-wrap items-start gap-6"):
+            with ui.column().classes("w-56 shrink-0 gap-1"):
+                ui.label("User guide").classes("text-subtitle1 font-medium")
+                for entry in pages:
+                    link = ui.link(entry.title, f"/help/{entry.slug}").classes("no-underline")
+                    if entry is page:
+                        link.classes("font-bold")
+            with ui.card().classes("grow"):
+                ui.markdown(render(page, values)).classes("w-full")
+        return None

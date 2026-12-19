@@ -38,83 +38,84 @@ def admin_groups(request: Request) -> RedirectResponse | None:
     if isinstance(auth, RedirectResponse):
         return auth
     svc = service()
-    frame(auth, "Groups")
-    with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label("Groups").classes("text-h5")
-            add_btn = ui.button("Add group", icon="group_add").props("no-caps")
-        ui.label(
-            "A group gets a shared folder: /groups/<name> in desktops and the file manager, and "
-            "\\\\server\\<name> in Windows Explorer. Only members can see it; files members "
-            "create stay editable by the other members."
-        ).classes("text-grey-8")
-        table = ui.table(columns=COLUMNS, rows=[], row_key="id").classes("w-full")
-        table.add_slot(
-            "body-cell-actions",
-            """
-            <q-td :props="props">
-              <q-btn flat dense no-caps icon="group" label="Members"
-                     @click="$parent.$emit('members', props.row)" />
-              <q-btn flat dense no-caps icon="storage" label="Quota"
-                     @click="$parent.$emit('quota', props.row)" />
-              <q-btn flat dense no-caps icon="delete" label="Delete" color="negative"
-                     @click="$parent.$emit('delete', props.row)" />
-            </q-td>
-            """,
-        )
+    with frame(auth, "Groups"):
+        with ui.column().classes("w-full max-w-6xl mx-auto p-4 gap-4"):
+            with ui.row().classes("w-full items-center justify-between"):
+                ui.label("Groups").classes("text-h5")
+                add_btn = ui.button("Add group", icon="group_add").props("no-caps")
+            ui.label(
+                "A group gets a shared folder: /groups/<name> in desktops and the file manager, "
+                "and "
+                "\\\\server\\<name> in Windows Explorer. Only members can see it; files members "
+                "create stay editable by the other members."
+            ).classes("text-grey-8")
+            table = ui.table(columns=COLUMNS, rows=[], row_key="id").classes("w-full")
+            table.add_slot(
+                "body-cell-actions",
+                """
+                <q-td :props="props">
+                  <q-btn flat dense no-caps icon="group" label="Members"
+                         @click="$parent.$emit('members', props.row)" />
+                  <q-btn flat dense no-caps icon="storage" label="Quota"
+                         @click="$parent.$emit('quota', props.row)" />
+                  <q-btn flat dense no-caps icon="delete" label="Delete" color="negative"
+                         @click="$parent.$emit('delete', props.row)" />
+                </q-td>
+                """,
+            )
 
-        async def refresh() -> None:
-            """Reload the group table with member names and quotas."""
-            groups = await run.io_bound(svc.list_groups)
-            rows = []
-            for group in groups:
-                names = [m["name"] for m in await run.io_bound(svc.group_members, group["id"])]
-                rows.append(
-                    group
-                    | {
-                        "member_names": ", ".join(names) or "–",
-                        "member_ids": [],
-                        "quota": f"{group['quota_gb']:g} GB" if group["quota_gb"] else "none",
-                        "created_at": None,
-                    }
-                )
-            table.rows = rows
-            table.update()
+            async def refresh() -> None:
+                """Reload the group table with member names and quotas."""
+                groups = await run.io_bound(svc.list_groups)
+                rows = []
+                for group in groups:
+                    names = [m["name"] for m in await run.io_bound(svc.group_members, group["id"])]
+                    rows.append(
+                        group
+                        | {
+                            "member_names": ", ".join(names) or "–",
+                            "member_ids": [],
+                            "quota": f"{group['quota_gb']:g} GB" if group["quota_gb"] else "none",
+                            "created_at": None,
+                        }
+                    )
+                table.rows = rows
+                table.update()
 
-        async def on_members(event) -> None:
-            """Open the members dialog of a group.
+            async def on_members(event) -> None:
+                """Open the members dialog of a group.
 
-            Args:
-                event: Table event with the group row.
-            """
-            members_dialog(auth, event.args, refresh)
+                Args:
+                    event: Table event with the group row.
+                """
+                members_dialog(auth, event.args, refresh)
 
-        async def on_quota(event) -> None:
-            """Open the quota dialog of a group.
+            async def on_quota(event) -> None:
+                """Open the quota dialog of a group.
 
-            Args:
-                event: Table event with the group row.
-            """
-            quota_dialog(auth, event.args, refresh)
+                Args:
+                    event: Table event with the group row.
+                """
+                quota_dialog(auth, event.args, refresh)
 
-        async def on_delete(event) -> None:
-            """Open the delete dialog of a group.
+            async def on_delete(event) -> None:
+                """Open the delete dialog of a group.
 
-            Args:
-                event: Table event with the group row.
-            """
-            delete_dialog(auth, event.args, refresh)
+                Args:
+                    event: Table event with the group row.
+                """
+                delete_dialog(auth, event.args, refresh)
 
-        async def on_add() -> None:
-            """Open the dialog to create a group."""
-            create_dialog(auth, refresh)
+            async def on_add() -> None:
+                """Open the dialog to create a group."""
+                create_dialog(auth, refresh)
 
-        add_btn.on_click(guarded(auth, on_add))
-        table.on("members", guarded(auth, on_members))
-        table.on("quota", guarded(auth, on_quota))
-        table.on("delete", guarded(auth, on_delete))
-        ui.timer(0.1, guarded(auth, refresh), once=True)
-    return None
+            add_btn.on_click(guarded(auth, on_add))
+            table.on("members", guarded(auth, on_members))
+            table.on("quota", guarded(auth, on_quota))
+            table.on("delete", guarded(auth, on_delete))
+            ui.timer(0.1, guarded(auth, refresh), once=True)
+        return None
 
 
 def create_dialog(auth: PageAuth, refresh: Callable[[], Awaitable[None]]) -> None:

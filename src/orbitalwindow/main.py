@@ -15,6 +15,7 @@ from nicegui import ui
 
 from . import __version__
 from .api import router
+from .brand.brand_ui import apply_brand
 from .config import Settings, get_settings
 from .service import Service
 
@@ -125,10 +126,10 @@ def mount_ui(app: FastAPI, settings: Settings) -> None:
         terminal,
     )
 
+    apply_brand()
     ui.run_with(
         app,
         title="OrbitalWindow",
-        favicon="🛰️",
         show_welcome_message=False,
         reconnect_timeout=10.0,
     )

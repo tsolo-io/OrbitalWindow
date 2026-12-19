@@ -167,145 +167,146 @@ def admin_users(request: Request) -> RedirectResponse | None:
     if isinstance(auth, RedirectResponse):
         return auth
     svc = service()
-    frame(auth, "Users")
-    with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-4"):
-        with ui.row().classes("w-full items-center justify-between"):
-            ui.label("Users").classes("text-h5")
-            add_btn = ui.button("Add user", icon="person_add").props("no-caps")
-        table = ui.table(columns=COLUMNS, rows=[], row_key="id").classes("w-full")
-        table.add_slot("body-cell-actions", ACTIONS_SLOT)
-        table.add_slot(
-            "body-cell-account",
-            """<q-td :props="props"><q-badge :color="props.row.disabled ? 'negative' : 'positive'"
-               :label="props.row.account" /></q-td>""",
-        )
+    with frame(auth, "Users"):
+        with ui.column().classes("w-full max-w-7xl mx-auto p-4 gap-4"):
+            with ui.row().classes("w-full items-center justify-between"):
+                ui.label("Users").classes("text-h5")
+                add_btn = ui.button("Add user", icon="person_add").props("no-caps")
+            table = ui.table(columns=COLUMNS, rows=[], row_key="id").classes("w-full")
+            table.add_slot("body-cell-actions", ACTIONS_SLOT)
+            table.add_slot(
+                "body-cell-account",
+                """<q-td :props="props">
+                   <q-badge :color="props.row.disabled ? 'negative' : 'positive'"
+                   :label="props.row.account" /></q-td>""",
+            )
 
-        async def refresh() -> None:
-            """Reload the user table with desktop states and limits."""
-            rows = await run.io_bound(svc.list_users)
-            states = await run.io_bound(svc.desktops.states)
-            table.rows = [
-                {
-                    "id": row["id"],
-                    "name": row["name"],
-                    "display_name": row["display_name"],
-                    "is_admin": row["is_admin"],
-                    "is_ai_manager": bool(row["is_ai_manager"]),
-                    "gpu_access": bool(row["gpu_access"]),
-                    "disabled": row["disabled"],
-                    "role": _role(row),
-                    "account": "disabled" if row["disabled"] else "active",
-                    "desktop": row["image_label"] or "–",
-                    "state": states.get(row["name"], DesktopState.STOPPED).value,
-                    "running": row["name"] in states,
-                    "limits": _limits(row),
-                    "cpus": row["cpus"],
-                    "mem_gb": row["mem_gb"],
-                    "quota_gb": row["quota_gb"],
-                }
-                for row in rows
-            ]
-            table.update()
+            async def refresh() -> None:
+                """Reload the user table with desktop states and limits."""
+                rows = await run.io_bound(svc.list_users)
+                states = await run.io_bound(svc.desktops.states)
+                table.rows = [
+                    {
+                        "id": row["id"],
+                        "name": row["name"],
+                        "display_name": row["display_name"],
+                        "is_admin": row["is_admin"],
+                        "is_ai_manager": bool(row["is_ai_manager"]),
+                        "gpu_access": bool(row["gpu_access"]),
+                        "disabled": row["disabled"],
+                        "role": _role(row),
+                        "account": "disabled" if row["disabled"] else "active",
+                        "desktop": row["image_label"] or "–",
+                        "state": states.get(row["name"], DesktopState.STOPPED).value,
+                        "running": row["name"] in states,
+                        "limits": _limits(row),
+                        "cpus": row["cpus"],
+                        "mem_gb": row["mem_gb"],
+                        "quota_gb": row["quota_gb"],
+                    }
+                    for row in rows
+                ]
+                table.update()
 
-        async def call(fn: Callable[..., Any], *args: Any) -> Any:
-            """Run a service call; show validation errors; refresh the table afterwards.
+            async def call(fn: Callable[..., Any], *args: Any) -> Any:
+                """Run a service call; show validation errors; refresh the table afterwards.
 
-            Args:
-                fn: Service function to run.
-                *args: Arguments for ``fn``.
+                Args:
+                    fn: Service function to run.
+                    *args: Arguments for ``fn``.
 
-            Returns:
-                The result of ``fn``, or None if it raised a validation error.
-            """
-            try:
-                return await run.io_bound(fn, *args)
-            except ValidationError as exc:
-                ui.notify(str(exc), type="negative")
-                return None
-            finally:
-                await refresh()
+                Returns:
+                    The result of ``fn``, or None if it raised a validation error.
+                """
+                try:
+                    return await run.io_bound(fn, *args)
+                except ValidationError as exc:
+                    ui.notify(str(exc), type="negative")
+                    return None
+                finally:
+                    await refresh()
 
-        actor, me = auth.user.name, auth.user.id
+            actor, me = auth.user.name, auth.user.id
 
-        async def on_action(event) -> None:
-            """Handle an entry of a user's Actions menu.
+            async def on_action(event) -> None:
+                """Handle an entry of a user's Actions menu.
 
-            Args:
-                event: Table event with the action ``a`` and the user ``row``.
-            """
-            action, row = event.args["a"], event.args["row"]
-            uid, name = row["id"], row["name"]
-            if action == "password":
-                password_dialog(auth, uid, name)
-            elif action == "limits":
-                limits_dialog(auth, row, refresh)
-            elif action == "grants":
-                grants_dialog(auth, uid, name)
-            elif action == "rename":
-                rename_dialog(auth, row, refresh)
-            elif action == "admin":
-                title = (
-                    f"Remove administrator rights from {name}?"
-                    if row["is_admin"]
-                    else f"Make {name} an administrator?"
-                )
-                if await confirm(title, "", "Yes"):
-                    await call(svc.set_admin, actor, me, uid, not row["is_admin"])
-            elif action == "gpu":
-                if row["gpu_access"]:
-                    title = f"Remove GPU access from {name}?"
-                    text = (
-                        "Their desktop gets no GPU from its next start. They cannot be an AI "
-                        "manager."
+                Args:
+                    event: Table event with the action ``a`` and the user ``row``.
+                """
+                action, row = event.args["a"], event.args["row"]
+                uid, name = row["id"], row["name"]
+                if action == "password":
+                    password_dialog(auth, uid, name)
+                elif action == "limits":
+                    limits_dialog(auth, row, refresh)
+                elif action == "grants":
+                    grants_dialog(auth, uid, name)
+                elif action == "rename":
+                    rename_dialog(auth, row, refresh)
+                elif action == "admin":
+                    title = (
+                        f"Remove administrator rights from {name}?"
+                        if row["is_admin"]
+                        else f"Make {name} an administrator?"
                     )
-                else:
-                    title = f"Give {name} GPU access?"
-                    text = "Their desktop gets the GPU from its next start."
-                if await confirm(title, text, "Yes"):
-                    await call(svc.set_gpu_access, actor, uid, not row["gpu_access"])
-            elif action == "ai":
-                title = (
-                    f"Remove AI manager rights from {name}?"
-                    if row["is_ai_manager"]
-                    else f"Make {name} an AI manager?"
-                )
-                text = "AI managers download models and run the AI session on the AI page."
-                if await confirm(title, text, "Yes"):
-                    await call(svc.set_ai_manager, actor, uid, not row["is_ai_manager"])
-            elif action == "stop":
-                if await confirm(
-                    f"Stop the desktop of {name}?",
-                    "Unsaved work in their desktop is lost. Their files are kept.",
-                    "Stop desktop",
-                    danger=True,
-                ):
-                    await call(svc.stop_desktop, actor, uid, True)
-                    ui.notify(f"Stopped the desktop of {name}.")
-            elif action == "disable":
-                if row["disabled"]:
-                    result = await call(svc.set_disabled, actor, me, uid, False)
-                    if result:
-                        ui.notify(f"{name} can log in again.")
-                elif await confirm(
-                    f"Disable {name}?",
-                    "They are signed out, their desktop is stopped and Windows file sharing is "
-                    "blocked. Their files are kept.",
-                    "Disable",
-                    danger=True,
-                ):
-                    result = await call(svc.set_disabled, actor, me, uid, True)
-                    if result and result.warnings:
-                        show_result(f"{name} disabled", result)
-                    elif result:
-                        ui.notify(f"{name} is disabled.")
-            elif action == "delete":
-                delete_dialog(auth, uid, name, refresh)
+                    if await confirm(title, "", "Yes"):
+                        await call(svc.set_admin, actor, me, uid, not row["is_admin"])
+                elif action == "gpu":
+                    if row["gpu_access"]:
+                        title = f"Remove GPU access from {name}?"
+                        text = (
+                            "Their desktop gets no GPU from its next start. They cannot be an AI "
+                            "manager."
+                        )
+                    else:
+                        title = f"Give {name} GPU access?"
+                        text = "Their desktop gets the GPU from its next start."
+                    if await confirm(title, text, "Yes"):
+                        await call(svc.set_gpu_access, actor, uid, not row["gpu_access"])
+                elif action == "ai":
+                    title = (
+                        f"Remove AI manager rights from {name}?"
+                        if row["is_ai_manager"]
+                        else f"Make {name} an AI manager?"
+                    )
+                    text = "AI managers download models and run the AI session on the AI page."
+                    if await confirm(title, text, "Yes"):
+                        await call(svc.set_ai_manager, actor, uid, not row["is_ai_manager"])
+                elif action == "stop":
+                    if await confirm(
+                        f"Stop the desktop of {name}?",
+                        "Unsaved work in their desktop is lost. Their files are kept.",
+                        "Stop desktop",
+                        danger=True,
+                    ):
+                        await call(svc.stop_desktop, actor, uid, True)
+                        ui.notify(f"Stopped the desktop of {name}.")
+                elif action == "disable":
+                    if row["disabled"]:
+                        result = await call(svc.set_disabled, actor, me, uid, False)
+                        if result:
+                            ui.notify(f"{name} can log in again.")
+                    elif await confirm(
+                        f"Disable {name}?",
+                        "They are signed out, their desktop is stopped and Windows file sharing is "
+                        "blocked. Their files are kept.",
+                        "Disable",
+                        danger=True,
+                    ):
+                        result = await call(svc.set_disabled, actor, me, uid, True)
+                        if result and result.warnings:
+                            show_result(f"{name} disabled", result)
+                        elif result:
+                            ui.notify(f"{name} is disabled.")
+                elif action == "delete":
+                    delete_dialog(auth, uid, name, refresh)
 
-        add_btn.on_click(guarded(auth, lambda: _open_create(auth, refresh)))
-        table.on("act", guarded(auth, on_action))
-        ui.timer(5.0, guarded(auth, refresh))
-        ui.timer(0.1, guarded(auth, refresh), once=True)
-    return None
+            add_btn.on_click(guarded(auth, lambda: _open_create(auth, refresh)))
+            table.on("act", guarded(auth, on_action))
+            ui.timer(5.0, guarded(auth, refresh))
+            ui.timer(0.1, guarded(auth, refresh), once=True)
+        return None
 
 
 async def _open_create(auth: PageAuth, refresh: Callable[[], Awaitable[None]]) -> None:

@@ -72,3 +72,5 @@ and MATLAB in a desktop (needs a licence). Martin's testers will log new tickets
   Disk space is limited, so remove images you don't need.
 - **Wired:** Ubuntu 24.04, Intel Arc A770 (`i915`), `OW_GPU_VENDOR=intel`. Mes Antilles runs here.
 - **Users:** Windows research students, not comfortable with a terminal. Keep the UI and help text plain and task-focused.
+
+- Brand rules for the UI: read `src/orbitalwindow/brand/AGENTS.md` before you change the UI.

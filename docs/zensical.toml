@@ -93,6 +93,7 @@ nav = [
     { "0048 AMD GPU numbers" = "adr/0048-amd-gpu-numbers-from-sysfs.md" },
     { "0049 AI usage from the gateway" = "adr/0049-ai-usage-from-the-gateway.md" },
     { "0050 llama.cpp on AMD, users" = "adr/0050-amd-llama-cpp-backend-and-users.md" },
+    { "0051 Tsolo brand page frame" = "adr/0051-tsolo-brand-page-frame.md" },
   ] },
 ]
 

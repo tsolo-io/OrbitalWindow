@@ -72,119 +72,119 @@ def terminal_page(request: Request) -> RedirectResponse | None:
     if isinstance(auth, RedirectResponse):
         return auth
     svc = service()
-    frame(auth, "Terminal")
-    current: dict[str, Terminal | None] = {"terminal": None}
-    tasks: set[asyncio.Task] = set()
+    with frame(auth, "Terminal"):
+        current: dict[str, Terminal | None] = {"terminal": None}
+        tasks: set[asyncio.Task] = set()
 
-    with ui.column().classes("w-full p-2 gap-2").style("height: calc(100vh - 56px)"):
-        with ui.row().classes("w-full items-center gap-2"):
-            ui.label("Terminal in my desktop").classes("text-h6")
-            help_icon("terminal")
-            start_btn = ui.button("Start a new terminal", icon="play_arrow").props(
-                "no-caps outline dense"
-            )
-            stop_btn = ui.button("Stop terminal", icon="stop").props(
-                "no-caps outline dense color=negative"
-            )
-            start_btn.set_visibility(False)
-            stop_btn.set_visibility(False)
-        note = ui.label().classes("text-caption text-grey-8")
-        term = ui.xterm(OPTIONS).classes("w-full grow bg-black p-1")
+        with ui.column().classes("w-full p-2 gap-2").style("height: calc(100vh - 56px)"):
+            with ui.row().classes("w-full items-center gap-2"):
+                ui.label("Terminal in my desktop").classes("text-h6")
+                help_icon("terminal")
+                start_btn = ui.button("Start a new terminal", icon="play_arrow").props(
+                    "no-caps outline dense"
+                )
+                stop_btn = ui.button("Stop terminal", icon="stop").props(
+                    "no-caps outline dense color=negative"
+                )
+                start_btn.set_visibility(False)
+                stop_btn.set_visibility(False)
+            note = ui.label().classes("text-caption text-grey-8")
+            term = ui.xterm(OPTIONS).classes("w-full grow bg-black p-1")
 
-    def disconnect() -> None:
-        """Disconnect from the terminal, if connected, without waiting."""
-        terminal, current["terminal"] = current["terminal"], None
-        for task in tasks:
-            if task is not asyncio.current_task():
-                task.cancel()
-        tasks.clear()
-        if terminal is not None:
-            background_tasks.create(run.io_bound(terminal.close), name="terminal-close")
+        def disconnect() -> None:
+            """Disconnect from the terminal, if connected, without waiting."""
+            terminal, current["terminal"] = current["terminal"], None
+            for task in tasks:
+                if task is not asyncio.current_task():
+                    task.cancel()
+            tasks.clear()
+            if terminal is not None:
+                background_tasks.create(run.io_bound(terminal.close), name="terminal-close")
 
-    def ended(message: str) -> None:
-        """Show that there is no terminal any more, and offer a new one.
+        def ended(message: str) -> None:
+            """Show that there is no terminal any more, and offer a new one.
 
-        Args:
-            message: What happened, written into the terminal.
-        """
-        if start_btn.visible:  # already shown (the shell ended while it was being stopped)
-            return
-        disconnect()
-        term.writeln(f"\r\n\r\n{message}")
-        start_btn.set_visibility(True)
-        stop_btn.set_visibility(False)
-
-    async def pump(terminal: Terminal) -> None:
-        """Copy the terminal's output to the page until it ends.
-
-        Args:
-            terminal: The open connection.
-        """
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        while data := await terminal.read():
-            term.write(decoder.decode(data))
-        if current["terminal"] is terminal:  # ended by itself (exit, or the desktop stopped)
-            ended("The terminal has ended.")
-
-    async def connect() -> None:
-        """Connect to the terminal (starting it if needed), sized to the page."""
-        start_btn.set_visibility(False)
-        # Fit the terminal to the window whenever the window changes size.
-        ui.run_javascript(f"window.onresize = () => getElement({term.id})?.fit()")
-        await term.fit()
-        rows, cols = await term.get_rows(), await term.get_columns()
-        try:
-            terminal = await run.io_bound(
-                svc.open_terminal, auth.user.name, auth.user.id, rows, cols
-            )
-        except DesktopError as exc:
-            term.writeln(str(exc))
+            Args:
+                message: What happened, written into the terminal.
+            """
+            if start_btn.visible:  # already shown (the shell ended while it was being stopped)
+                return
+            disconnect()
+            term.writeln(f"\r\n\r\n{message}")
             start_btn.set_visibility(True)
-            return
-        if terminal is None:  # the app is stopping
-            return
-        current["terminal"] = terminal
-        note.set_text(KEEPS_RUNNING if terminal.tmux else PLAIN_SHELL)
-        stop_btn.set_visibility(terminal.tmux)
-        tasks.add(background_tasks.create(pump(terminal), name="terminal-pump"))
-        term.run_terminal_method("focus")
+            stop_btn.set_visibility(False)
 
-    async def on_start() -> None:
-        """Clear the screen and start a new terminal."""
-        disconnect()
-        term.run_terminal_method("reset")
-        await connect()
+        async def pump(terminal: Terminal) -> None:
+            """Copy the terminal's output to the page until it ends.
 
-    def on_stop() -> None:
-        """Ask, then stop the terminal and everything running in it."""
-        confirm_stop_terminal(auth, lambda: ended("You stopped the terminal."))
+            Args:
+                terminal: The open connection.
+            """
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+            while data := await terminal.read():
+                term.write(decoder.decode(data))
+            if current["terminal"] is terminal:  # ended by itself (exit, or the desktop stopped)
+                ended("The terminal has ended.")
 
-    async def on_data(event) -> None:
-        """Send what the user typed to the terminal.
+        async def connect() -> None:
+            """Connect to the terminal (starting it if needed), sized to the page."""
+            start_btn.set_visibility(False)
+            # Fit the terminal to the window whenever the window changes size.
+            ui.run_javascript(f"window.onresize = () => getElement({term.id})?.fit()")
+            await term.fit()
+            rows, cols = await term.get_rows(), await term.get_columns()
+            try:
+                terminal = await run.io_bound(
+                    svc.open_terminal, auth.user.name, auth.user.id, rows, cols
+                )
+            except DesktopError as exc:
+                term.writeln(str(exc))
+                start_btn.set_visibility(True)
+                return
+            if terminal is None:  # the app is stopping
+                return
+            current["terminal"] = terminal
+            note.set_text(KEEPS_RUNNING if terminal.tmux else PLAIN_SHELL)
+            stop_btn.set_visibility(terminal.tmux)
+            tasks.add(background_tasks.create(pump(terminal), name="terminal-pump"))
+            term.run_terminal_method("focus")
 
-        Args:
-            event: Xterm data event with the typed text.
-        """
-        terminal = current["terminal"]
-        if terminal is not None:
-            await terminal.write(event.data.encode())
+        async def on_start() -> None:
+            """Clear the screen and start a new terminal."""
+            disconnect()
+            term.run_terminal_method("reset")
+            await connect()
 
-    async def on_resize(event) -> None:
-        """Tell the terminal its new size.
+        def on_stop() -> None:
+            """Ask, then stop the terminal and everything running in it."""
+            confirm_stop_terminal(auth, lambda: ended("You stopped the terminal."))
 
-        Args:
-            event: Xterm resize event with the new rows and columns.
-        """
-        terminal = current["terminal"]
-        if terminal is not None:
-            await run.io_bound(terminal.resize, event.rows, event.cols)
+        async def on_data(event) -> None:
+            """Send what the user typed to the terminal.
 
-    term.on_data(guarded(auth, on_data))
-    term.on_resize(on_resize)
-    start_btn.on_click(guarded(auth, on_start))
-    stop_btn.on_click(guarded(auth, on_stop))
-    ui.context.client.on_delete(disconnect)
-    ui.timer(0.2, guarded(auth, connect), once=True)
-    # Leaves the page (and so disconnects) when the user logs out or is disabled.
-    ui.timer(10.0, guarded(auth, lambda: None))
-    return None
+            Args:
+                event: Xterm data event with the typed text.
+            """
+            terminal = current["terminal"]
+            if terminal is not None:
+                await terminal.write(event.data.encode())
+
+        async def on_resize(event) -> None:
+            """Tell the terminal its new size.
+
+            Args:
+                event: Xterm resize event with the new rows and columns.
+            """
+            terminal = current["terminal"]
+            if terminal is not None:
+                await run.io_bound(terminal.resize, event.rows, event.cols)
+
+        term.on_data(guarded(auth, on_data))
+        term.on_resize(on_resize)
+        start_btn.on_click(guarded(auth, on_start))
+        stop_btn.on_click(guarded(auth, on_stop))
+        ui.context.client.on_delete(disconnect)
+        ui.timer(0.2, guarded(auth, connect), once=True)
+        # Leaves the page (and so disconnects) when the user logs out or is disabled.
+        ui.timer(10.0, guarded(auth, lambda: None))
+        return None
