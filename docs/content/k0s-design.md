@@ -104,9 +104,10 @@ has no majority problem. But we must write the placement, network and failure ha
 are no Helm charts.
 
 ## Proposed test
-On two or three servers, without changes to the product:
+On two servers (amdai and 192.168.101.120, see question 5), without changes to the product:
 
-1. Install one node, add a second and a third, then switch one off.
+1. Install one node, add the second, then switch one off. (A third node comes later, when there is a
+   third server.)
 2. Start one of our desktop images with a shared GPU, behind Traefik with our login. Use an NVIDIA and an
    AMD node.
 3. Run llama.cpp with a model on the other node.
@@ -117,13 +118,12 @@ On two or three servers, without changes to the product:
 Steps 2 and 4 decide. If they work, write an ADR and a plan to replace the Docker code step by step.
 
 ## Questions
-Answered by Martin (2026-12-18), and used in the text above:
+Answered by Martin (questions 1–4 on 2026-12-18, question 5 on 2026-12-19), and used in the text
+above:
 
 1. External storage: **Ceph or S3**.
 2. Two nodes: **no** third device is needed. Users with one or two nodes are told the risk.
 3. VM desktops: **both** Windows and stronger isolation.
 4. GPUs: **mostly shared**. A GPU for one user alone can be useful.
-
-Still open:
-
-5. Which servers can be used for the test?
+5. Test servers: **amdai** and **192.168.101.120**. Both have a GPU. They are on different network
+   segments, which the test must also show to work. No one else uses amdai yet.
