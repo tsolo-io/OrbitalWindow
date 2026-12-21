@@ -1,0 +1,469 @@
+# SPDX-FileCopyrightText: 2026 Tsolo.io
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""AI autotune: find the engine, backend and quant that work best for a task type (#122, ADR 0053).
+
+The admin gives a task type, the sessions at the same time and a model. ``make_plan`` chooses the
+options from the facts of the server and lists the steps: **download** a quant, **run** an option
+(start the model and test it), and at the end delete the quants that do not win. The admin
+approves the plan before anything runs. The estimates are rough on purpose: downloads in whole GB
+rounded up, times rounded up to 10 minutes.
+
+This module only plans. It has no Docker, database or network access: the service gives it the
+facts and a function that estimates the GPU memory of a quant.
+"""
+
+import math
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from . import fit
+
+GIB = 1024**3
+
+
+@dataclass(frozen=True)
+class TaskType:
+    """What a kind of work needs from the engine."""
+
+    key: str
+    label: str
+    min_tokens: int  # tokens per session an option must have
+    target_tokens: int  # tokens per session autotune tries to get to
+    tests: tuple[str, ...]  # the tests of a run step, in order
+
+
+# Only coding for now. Data analysis, research reading, chat, documents and extraction are the
+# next task types (#122); each brings its own tests.
+TASK_TYPES = {
+    "coding": TaskType("coding", "Coding agent", 65_536, 131_072, ("load", "speed", "humaneval")),
+}
+
+# The engines and backends to try on each GPU vendor. vLLM is not tried on Intel: it hangs the
+# Arc A770 (ADR 0038). OrbitalWindow has no vLLM session for AMD.
+LLAMACPP_BACKENDS = {"amd": ("rocm", "vulkan"), "nvidia": ("cuda",), "intel": ("intel",)}
+VLLM_VENDORS = ("nvidia",)
+BACKEND_LABELS = {
+    "rocm": "llama.cpp ROCm",
+    "vulkan": "llama.cpp Vulkan",
+    "cuda": "llama.cpp CUDA",
+    "intel": "llama.cpp SYCL",
+    "": "vLLM",
+}
+SAFETENSORS = "safetensors"  # the "quant" of an option that runs the safetensors weights
+MIN_BITS = 4  # quants below this lose too much quality to be worth a test
+MAX_QUANTS = 2  # the quality quant and the speed quant
+
+# Rough times of the parts of a run step, in seconds. They only need to be right within the
+# 10-minute steps that the plan shows.
+LOAD_SECONDS = 60.0  # start the container, before the weights are read
+LOAD_BYTES_PER_SECOND = 400e6  # weights read from disk into the GPU (cold cache)
+VLLM_EXTRA_SECONDS = 240.0  # vLLM compiles and captures CUDA graphs at the first start
+PROMPT_TOKENS_PER_SECOND = 1500.0  # prompt processing of all sessions together (R9700: 3,000+)
+LOAD_TEST_SHARE = 0.9  # the load test fills each session to this share of its tokens
+SPEED_SECONDS = 120.0
+HUMANEVAL_SECONDS = 15 * 60.0  # when this server has run no HumanEval+ yet
+DOWNLOAD_BYTES_PER_SECOND = 50e6  # when this server has downloaded no model yet
+
+_BITS_RE = re.compile(r"^I?Q(\d)")
+
+
+def quant_bits(quant: str) -> int | None:
+    """Return the bits per weight a quant name says.
+
+    Args:
+        quant: For example ``Q4_K_M``, ``IQ3_XXS``, ``Q8_0`` or ``BF16``.
+
+    Returns:
+        The bits, or None when the name does not say.
+    """
+    quant = quant.upper()
+    if quant in ("BF16", "F16"):
+        return 16
+    if quant == "F32":
+        return 32
+    match = _BITS_RE.match(quant)
+    return int(match.group(1)) if match else None
+
+
+def gb_text(size: float) -> str:
+    """Say a download size: whole GB, rounded up.
+
+    Args:
+        size: Bytes.
+
+    Returns:
+        For example ``29 GB``.
+    """
+    return f"{max(math.ceil(size / GIB), 1)} GB"
+
+
+def time_text(seconds: float) -> str:
+    """Say a duration: rounded up to 10 minutes.
+
+    Args:
+        seconds: The estimate.
+
+    Returns:
+        For example ``>20 min``.
+    """
+    return f">{max(math.ceil(seconds / 600), 1) * 10} min"
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """A file an engine can load: one GGUF quant, or the safetensors weights."""
+
+    quant: str  # e.g. ``Q4_K_M``, or ``SAFETENSORS``
+    name: str  # the GGUF file to load (the first part of a split model); "" for safetensors
+    bytes: int
+    local: bool = False  # already on the server: no download
+
+    @property
+    def engine(self) -> str:
+        """Return the engine that loads this file.
+
+        Returns:
+            ``vllm`` or ``llamacpp``.
+        """
+        return "vllm" if self.quant == SAFETENSORS else "llamacpp"
+
+
+@dataclass(frozen=True)
+class Facts:
+    """What the plan depends on, read from the server."""
+
+    vendor: str  # nvidia | intel | amd
+    gpu: fit.Gpu | None
+    host_free: float | None
+    disk_free: float
+    download_speed: float = DOWNLOAD_BYTES_PER_SECOND  # bytes/s, from this server's downloads
+    humaneval_seconds: float = HUMANEVAL_SECONDS  # from this server's HumanEval+ runs
+
+
+@dataclass(frozen=True)
+class Option:
+    """Settings that a run step tests."""
+
+    engine: str  # vllm | llamacpp
+    backend: str  # llama.cpp: rocm | vulkan | cuda | intel; "" for vLLM
+    quant: str
+    model_file: str  # the GGUF file; "" for vLLM
+    model_bytes: int
+    tokens: int  # tokens per session
+    sessions: int
+    host_bytes: int = 0  # experts of a MoE model in host memory (slower)
+
+    @property
+    def label(self) -> str:
+        """Name the option in one line.
+
+        Returns:
+            For example ``llama.cpp Vulkan, Q6_K, 131,072 tokens per session, 2 sessions``.
+        """
+        text = f"{BACKEND_LABELS.get(self.backend, self.backend)}, {self.quant}, "
+        text += f"{self.tokens:,} tokens per session, {self.sessions} sessions"
+        if self.host_bytes:
+            text += f", {gb_text(self.host_bytes)} of experts in host memory"
+        return text
+
+
+@dataclass(frozen=True)
+class Step:
+    kind: str  # download | run | delete
+    text: str
+    seconds: float = 0.0
+    bytes: int = 0  # download: its size
+    quant: str = ""
+    model_file: str = ""
+    option: Option | None = None  # run: what it tests
+
+
+@dataclass(frozen=True)
+class Plan:
+    task_type: str
+    sessions: int
+    repo: str
+    revision: str
+    steps: tuple[Step, ...]
+    skipped: tuple[str, ...] = ()  # options not tried, and why
+    notes: tuple[str, ...] = field(default=())  # warnings for the admin
+
+    @property
+    def download_bytes(self) -> int:
+        """Return the bytes the plan downloads.
+
+        Returns:
+            The sum of the download steps.
+        """
+        return sum(step.bytes for step in self.steps if step.kind == "download")
+
+    @property
+    def seconds(self) -> float:
+        """Return the estimated time of the whole plan.
+
+        Returns:
+            Seconds.
+        """
+        return sum(step.seconds for step in self.steps)
+
+    @property
+    def runs(self) -> int:
+        """Return how many options the plan tests.
+
+        Returns:
+            The number of run steps.
+        """
+        return sum(1 for step in self.steps if step.kind == "run")
+
+    @property
+    def summary(self) -> str:
+        """Say the size of the whole plan in one line.
+
+        Returns:
+            For example ``4 runs, 52 GB download, >90 min``.
+        """
+        return summary_text(self.runs, self.download_bytes, self.seconds)
+
+
+def summary_text(runs: int, download_bytes: float, seconds: float) -> str:
+    """Say the size of a plan in one line.
+
+    Args:
+        runs: Run steps.
+        download_bytes: Bytes of the download steps.
+        seconds: The estimated time of all steps.
+
+    Returns:
+        For example ``4 runs, 48 GB download, >90 min``.
+    """
+    text = f"{runs} run" + ("s" if runs != 1 else "")
+    if download_bytes:
+        text += f", {gb_text(download_bytes)} download"
+    return f"{text}, {time_text(seconds)}"
+
+
+Estimator = Callable[[Candidate, int], fit.Estimate]
+
+
+@dataclass(frozen=True)
+class _Fit:
+    candidate: Candidate
+    tokens: int
+    host_bytes: int
+    on_gpu: bool
+
+
+def _fit(candidate: Candidate, task: TaskType, facts: Facts, estimate: Estimator) -> _Fit | str:
+    """Find the most tokens per session that fit for a candidate, up to the task's target.
+
+    Args:
+        candidate: The file.
+        task: The task type.
+        facts: The server.
+        estimate: Estimates the candidate at a number of tokens per session.
+
+    Returns:
+        The fit, or why the candidate is not tried.
+    """
+    gpu = facts.gpu
+    planned = estimate(candidate, task.target_tokens)
+    if planned.shape is None:
+        return "the size of its cache is not known"
+    if gpu is None:
+        return "the GPU memory is not known"
+    longest = planned.max_context(gpu.total, gpu.kv_limit) or 0
+    on_gpu = longest >= task.min_tokens
+    if not on_gpu and planned.experts:
+        longest = planned.max_context(gpu.total, gpu.kv_limit, host=True) or 0
+    tokens = min(longest, task.target_tokens) // 1024 * 1024
+    if tokens < task.min_tokens:
+        found = f"only {tokens:,} tokens per session fit" if tokens else "it does not fit"
+        return f"{found}; {task.label} needs {task.min_tokens:,}"
+    host_bytes = 0
+    if not on_gpu:
+        _, in_ram = estimate(candidate, tokens).placement(gpu.total, fit.LLAMACPP_MOE_CACHE_BYTES)
+        room = (facts.host_free or 0) - fit.HOST_MARGIN_BYTES
+        if facts.host_free is not None and in_ram > room:
+            return f"{gb_text(in_ram)} of experts must go in host memory, {gb_text(room)} is free"
+        host_bytes = int(in_ram)
+    return _Fit(candidate, tokens, host_bytes, on_gpu)
+
+
+def choose_quants(fits: list[_Fit]) -> list[_Fit]:
+    """Choose the GGUF quants to test: one for quality and one for speed.
+
+    Quality: the largest that fits on the GPU. Speed: the smallest of ``MIN_BITS`` or more. When
+    no quant fits on the GPU, only the speed quant: a larger one puts more experts in host memory,
+    which only makes it slower. A quant that is already on the server takes the place of the speed
+    quant: it needs no download.
+
+    Args:
+        fits: The GGUF quants that fit, any order.
+
+    Returns:
+        At most ``MAX_QUANTS``, smallest first.
+    """
+    if not fits:
+        return []
+    by_size = sorted(fits, key=lambda item: item.candidate.bytes)
+    on_gpu = [item for item in by_size if item.on_gpu]
+    speed = by_size[0]
+    quality = on_gpu[-1] if on_gpu else speed
+    local = next((item for item in by_size if item.candidate.local), None)
+    if local is not None and local is not quality:
+        speed = local
+    chosen = [speed] if speed is quality else [speed, quality]
+    return sorted(chosen, key=lambda item: item.candidate.bytes)[:MAX_QUANTS]
+
+
+def run_seconds(option: Option, facts: Facts, task: TaskType) -> float:
+    """Estimate how long a run step takes: start the model, then the task type's tests.
+
+    Args:
+        option: What the step tests.
+        facts: The server (past HumanEval+ runs).
+        task: The task type.
+
+    Returns:
+        Seconds.
+    """
+    seconds = LOAD_SECONDS + option.model_bytes / LOAD_BYTES_PER_SECOND
+    if option.engine == "vllm":
+        seconds += VLLM_EXTRA_SECONDS
+    if "load" in task.tests:
+        tokens = option.tokens * option.sessions * LOAD_TEST_SHARE
+        seconds += tokens / PROMPT_TOKENS_PER_SECOND
+    if "speed" in task.tests:
+        seconds += SPEED_SECONDS
+    if "humaneval" in task.tests:
+        seconds += facts.humaneval_seconds
+    return seconds
+
+
+def make_plan(
+    task_type: str,
+    sessions: int,
+    repo: str,
+    revision: str,
+    candidates: list[Candidate],
+    facts: Facts,
+    estimate: Estimator,
+) -> Plan:
+    """Choose the options to test and list the steps.
+
+    Args:
+        task_type: A key of ``TASK_TYPES``.
+        sessions: Sessions at the same time.
+        repo: The model (Hugging Face repository).
+        revision: The commit the plan was made for.
+        candidates: The files of the repository that an engine can load.
+        facts: The server.
+        estimate: Estimates a candidate at a number of tokens per session, with the sessions.
+
+    Returns:
+        The plan; without run steps when no option can be tried (``skipped`` says why).
+
+    Raises:
+        KeyError: For an unknown task type.
+    """
+    task = TASK_TYPES[task_type]
+    skipped: list[str] = []
+    notes: list[str] = []
+    gguf_fits: list[_Fit] = []
+    vllm_fit: _Fit | None = None
+    for candidate in candidates:
+        if candidate.engine == "vllm" and facts.vendor not in VLLM_VENDORS:
+            continue
+        if candidate.engine == "llamacpp":
+            bits = quant_bits(candidate.quant)
+            if bits is not None and bits < MIN_BITS:
+                continue  # not a choice: too little quality, not worth a line in the plan
+            if facts.vendor not in LLAMACPP_BACKENDS:
+                continue
+        found = _fit(candidate, task, facts, estimate)
+        if isinstance(found, str):
+            skipped.append(f"{candidate.quant}: {found}.")
+        elif candidate.engine == "vllm":
+            vllm_fit = found
+        else:
+            gguf_fits.append(found)
+    chosen = choose_quants(gguf_fits)
+    between = [i.candidate.quant for i in gguf_fits if i not in chosen and i.on_gpu]
+    host = [i.candidate.quant for i in gguf_fits if i not in chosen and not i.on_gpu]
+    if between:
+        skipped.append(
+            "Not tested, between the quants that are tested: " + ", ".join(between) + "."
+        )
+    if host:
+        skipped.append(
+            "Not tested, they need experts in host memory (slower): " + ", ".join(host) + "."
+        )
+    if vllm_fit is not None:
+        chosen.append(vllm_fit)
+    # Each download stays on the disk until the end of the run.
+    while chosen and sum(i.candidate.bytes for i in chosen if not i.candidate.local) > (
+        facts.disk_free
+    ):
+        dropped = max((i for i in chosen if not i.candidate.local), key=lambda i: i.candidate.bytes)
+        chosen.remove(dropped)
+        skipped.append(
+            f"{dropped.candidate.quant}: {gb_text(dropped.candidate.bytes)} does not fit on "
+            f"the disk ({gb_text(facts.disk_free)} free)."
+        )
+    chosen.sort(key=lambda item: (not item.candidate.local, item.candidate.bytes))
+    steps: list[Step] = []
+    for item in chosen:
+        candidate = item.candidate
+        if not candidate.local:
+            seconds = candidate.bytes / max(facts.download_speed, 1.0)
+            steps.append(
+                Step(
+                    "download",
+                    f"Download {repo} {candidate.quant}: {gb_text(candidate.bytes)} download, "
+                    f"{time_text(seconds)}",
+                    seconds,
+                    candidate.bytes,
+                    candidate.quant,
+                    candidate.name,
+                )
+            )
+        backends = LLAMACPP_BACKENDS[facts.vendor] if candidate.engine == "llamacpp" else ("",)
+        for backend in backends:
+            option = Option(
+                candidate.engine,
+                backend,
+                candidate.quant,
+                candidate.name,
+                candidate.bytes,
+                item.tokens,
+                sessions,
+                item.host_bytes,
+            )
+            seconds = run_seconds(option, facts, task)
+            steps.append(
+                Step(
+                    "run",
+                    f"Run {option.label}: run {time_text(seconds)}",
+                    seconds,
+                    quant=candidate.quant,
+                    model_file=candidate.name,
+                    option=option,
+                )
+            )
+    gguf_tested = [i.candidate for i in chosen if i.candidate.engine == "llamacpp"]
+    on_server = [c for c in candidates if c.local and c.engine == "llamacpp"]
+    if len(gguf_tested) > 1 or any(c not in gguf_tested for c in on_server):
+        names = [f"{c.quant} (downloaded)" for c in gguf_tested if not c.local]
+        names += [f"{c.quant} (on the server before)" for c in on_server]
+        steps.append(
+            Step(
+                "delete",
+                "Delete the quants that do not win: one of " + ", ".join(names) + " stays.",
+            )
+        )
+    if steps:
+        notes.append("The AI model is not available to users while autotune runs.")
+    return Plan(task_type, sessions, repo, revision, tuple(steps), tuple(skipped), tuple(notes))

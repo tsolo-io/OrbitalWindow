@@ -66,3 +66,4 @@ Status is one of *proposed*, *accepted*, *superseded by NNNN*.
 | [0050](0050-amd-llama-cpp-backend-and-users.md) | llama.cpp on AMD: ROCm by default, and a setting for the users at the same time | proposed |
 | [0051](0051-tsolo-brand-page-frame.md) | The Tsolo brand gives the page frame | proposed |
 | [0052](0052-llama-cpp-context-for-each-user.md) | llama.cpp: tokens for each session, not one shared cache | proposed |
+| [0053](0053-ai-autotune.md) | AI autotune: task types, a plan to approve, and steps that download and run | proposed |

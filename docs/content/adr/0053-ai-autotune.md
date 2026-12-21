@@ -1,0 +1,81 @@
+<!--
+SPDX-FileCopyrightText: 2026 Tsolo.io
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# 0053 AI autotune: task types, a plan to approve, and steps that download and run
+
+- Status: proposed
+- Date: 2026-12-21
+
+## Context
+Which engine, backend and quant work best depends on the server, the model and the work. In #98
+and #120 we found this by hand: ROCm against Vulkan, 1 to 10 sessions, a shared cache against
+tokens per session. Each answer took hours of tests, and the results were only in the tickets.
+Admins of client servers cannot do this. Martin asked for a feature that finds the best settings
+for a task type and keeps the results, so that an admin can go back to tested settings (#122).
+
+## Decision
+- **Task types** say what the work needs from the engine: tokens per session, sessions, and the
+  tests. They are data (`autotune.TASK_TYPES`), not code paths. The first version has **coding**
+  only: at least 65,536 tokens per session, and autotune tries to get to 131,072. Data analysis,
+  research reading, chat, documents and extraction come later (the table in #122). Mixed task
+  types are not in scope.
+- **The admin gives the minimum:** task type, sessions at the same time, and a model (Hugging Face
+  repository). OrbitalWindow chooses everything else from the facts of the server: GPU vendor
+  and memory, host memory, free disk, and the fit check (ADR 0042, ADR 0052).
+- **The options** are the engines and backends for the GPU vendor (AMD: llama.cpp ROCm and Vulkan;
+  NVIDIA: llama.cpp CUDA, and vLLM when the repository has safetensors weights; Intel: llama.cpp
+  SYCL, as vLLM hangs the A770, ADR 0038) × at most **two quants**: the largest that fits on the
+  GPU with the minimum tokens per session (quality), and the smallest of 4 bits or more (speed).
+  A quant that is already on the server and fits takes the place of the speed quant: it needs no
+  download. Quants below 4 bits are not tried. Each option gets the most tokens per session that
+  fit, up to the task type's target and the model's maximum. An option with fewer than the
+  minimum is not tried; the plan says why.
+- **A plan that the admin approves.** The plan is made and saved first (status `planned`). It
+  lists the steps: **download** (size and time) and **run** (time), then the deletion of the
+  quants that do not win. The estimates are rough on purpose: downloads in whole GB rounded up,
+  times rounded up to 10 minutes (">20 min"). The download time comes from this server's past
+  downloads. The plan says that the AI model is not available while autotune runs. Only an
+  approved plan runs.
+- **The best option**, from Martin on #122: the hard limits first (no errors, the minimum tokens
+  per session fit, HumanEval+ not more than 1 point below the best option), then the most
+  tokens/s for each session at the given sessions.
+- **Quants that do not win are deleted** when the run ends. A model folder holds one GGUF file
+  outside a run; during a run it can hold two (the best so far and the one under test). A quant
+  that was on the server before is deleted only when another quant wins, and the plan says so
+  before the admin approves.
+- **Storage:** `autotune_runs` (one row for each plan) and `autotune_steps` (one row for each step,
+  with the settings and results of a run step). The HumanEval+ result of a run step is a normal
+  benchmark row, so it shows on the benchmarks page.
+- The work comes in three PRs: the plan (this ADR), the runner, and the page.
+
+## Consequences
+- An admin gets tested settings for their own server without knowing about engines and quants.
+- A run takes long: each option loads the model and runs the tests. With 2 quants × 2 AMD
+  backends it is about 1–2 hours. The plan shows this before anything starts.
+- Autotune downloads files that it then deletes. This costs time and bandwidth, but no disk space
+  after the run.
+- The first version compares engines only within the chosen repository: a GGUF repository gives
+  llama.cpp options, a safetensors repository gives vLLM options. To compare vLLM with llama.cpp
+  on NVIDIA, the planner must later find the GGUF repository of a model (the Hugging Face
+  `base_model` link).
+- The estimates of the run time are rough. They come from the model size, the tests and the
+  past HumanEval+ runs on this server.
+
+## Alternatives considered
+- **Try every quant:** a GGUF repository has 10–25 quants. Most are too big or below 4 bits, and
+  the ones in between differ little. Two quants show the trade-off between quality and speed.
+- **Let the admin choose the quants:** Martin asked that OrbitalWindow chooses from the facts.
+- **Keep every downloaded quant:** Martin chose to delete them (#122). "Use these settings"
+  downloads a deleted quant again.
+- **More than one GGUF file in a model folder at all times:** this changes the model library, the
+  session form and the benchmarks. It is not needed when the losers are deleted.
+
+## Stakeholders consulted
+Martin (on #122, 2026-12-21).
+
+## Links
+#122, #98, #120, ADR 0029 (benchmarks), ADR 0038 (vLLM on the A770), ADR 0042 (the fit check),
+ADR 0050 (sessions at the same time), ADR 0052 (tokens per session).

@@ -22,6 +22,7 @@ from typing import Any
 import docker
 import psycopg
 
+from . import autotune as autotune_mod
 from . import disk, fim, usage, userenv
 from . import fit as fit_mod
 from . import gguf as gguf_mod
@@ -42,6 +43,7 @@ from .aisession import (
     SessionRequest,
     SessionState,
     is_xe_hpg,
+    llamacpp_image,
     reasoning_parser,
     tool_parser,
 )
@@ -1681,6 +1683,306 @@ class Service:
             if all(entry["suite"] != row["suite"] for entry in entries):
                 entries.append(row | {"suite_label": SUITES[row["suite"]].label})
         return latest
+
+    # --- AI autotune (#122, ADR 0053) ---------------------------------------------------------
+
+    def autotune_facts(self) -> autotune_mod.Facts:
+        """Read what an autotune plan depends on: the GPU, host memory, disk, past speeds.
+
+        Returns:
+            The facts. The GPU is the one with the most memory, as for the AI session.
+        """
+        stats = self.gpus.stats()
+        best = max(stats, key=lambda gpu: gpu.mem_total) if stats else None
+        gpu = (
+            fit_mod.Gpu(best.name, float(best.mem_total), float(best.mem_total - best.mem_used))
+            if best
+            else None
+        )
+        downloads = self.db.one(
+            "SELECT sum(bytes_total) AS bytes, "
+            "sum(extract(epoch FROM finished_at - started_at)) AS seconds FROM ("
+            "SELECT bytes_total, started_at, finished_at FROM model_downloads "
+            "WHERE status = 'done' AND bytes_total > ? AND started_at IS NOT NULL "
+            "AND finished_at > started_at ORDER BY id DESC LIMIT 5) AS recent",
+            [1024**3],
+        )
+        speed = autotune_mod.DOWNLOAD_BYTES_PER_SECOND
+        if downloads and downloads["bytes"] and downloads["seconds"]:
+            speed = float(downloads["bytes"]) / float(downloads["seconds"])
+        humaneval = self.db.scalar(
+            "SELECT avg(seconds) FROM (SELECT extract(epoch FROM finished_at - started_at) "
+            "AS seconds FROM benchmarks WHERE suite = 'humaneval' AND status = 'done' "
+            "AND finished_at > started_at ORDER BY id DESC LIMIT 5) AS recent"
+        )
+        return autotune_mod.Facts(
+            vendor=self.desktops.gpu_vendor().value,
+            gpu=gpu,
+            host_free=self.host_free(),
+            disk_free=float(self.models.space().free),
+            download_speed=speed,
+            humaneval_seconds=float(humaneval) if humaneval else autotune_mod.HUMANEVAL_SECONDS,
+        )
+
+    def _autotune_candidates(self, info: RepoInfo) -> list[autotune_mod.Candidate]:
+        """List the files of a repository that an engine can load, and which are on the server.
+
+        Args:
+            info: The inspected repository.
+
+        Returns:
+            One candidate for each GGUF quant, and one for the safetensors weights.
+        """
+        local = next((m for m in self.models.models() if m.repo == info.repo), None)
+        local_gguf = local.gguf if local else None
+        found = [
+            autotune_mod.Candidate(
+                model.quant or model.name,
+                model.name,
+                model.bytes,
+                local=local_gguf is not None and local_gguf.name == model.name,
+            )
+            for model in info.gguf
+        ]
+        if info.has_safetensors:
+            weights = sum(size for path, size in info.files if path.endswith(".safetensors"))
+            found.append(
+                autotune_mod.Candidate(
+                    autotune_mod.SAFETENSORS,
+                    "",
+                    weights,
+                    local=bool(local and local.has_safetensors),
+                )
+            )
+        return found
+
+    def _autotune_estimator(self, info: RepoInfo, sessions: int) -> autotune_mod.Estimator:
+        """Return a function that estimates a candidate's GPU memory, as the AI session runs it.
+
+        The attention shape is read from the first GGUF file only: every quant of a repository has
+        the same layers, and llama.cpp's cache does not depend on the quant. The layout (experts,
+        tensors read from disk) is read for each quant, once.
+
+        Args:
+            info: The inspected repository.
+            sessions: Sessions at the same time.
+
+        Returns:
+            The estimator.
+        """
+        token = self.hf_token()
+        shapes: dict[str, fit_mod.Shape | None] = {}
+        layouts: dict[str, gguf_mod.Layout | None] = {}
+        configs: dict[str, Any] = {}
+
+        def estimate(candidate: autotune_mod.Candidate, tokens: int) -> fit_mod.Estimate:
+            if candidate.engine == "vllm":
+                if "config" not in configs:
+                    configs["config"] = self.hub.config(info.repo, info.revision, token)
+                return fit_mod.estimate(candidate.bytes, configs["config"], tokens, seqs=sessions)
+            if "shape" not in shapes:
+                shapes["shape"] = self.hub.gguf_shape(
+                    info.repo, info.revision, candidate.name, token, sessions
+                )
+            if candidate.name not in layouts:
+                chosen = info.gguf_model(candidate.name)
+                layouts[candidate.name] = self.hub.gguf_layout(
+                    info.repo, info.revision, chosen.parts, token
+                )
+            layout = layouts[candidate.name]
+            return fit_mod.estimate(
+                candidate.bytes,
+                None,
+                tokens,
+                shape=shapes["shape"],
+                engine="llamacpp",
+                experts=layout.experts if layout else 0,
+                lazy=layout.lazy if layout else 0,
+                contexts=sessions,
+            )
+
+        return estimate
+
+    def plan_autotune(self, actor: str, task_type: str, sessions: Any, repo: str) -> int:
+        """Make and save an autotune plan; it runs only when an admin approves it.
+
+        Args:
+            actor: Name recorded in the audit log.
+            task_type: A key of ``autotune.TASK_TYPES``.
+            sessions: Sessions at the same time.
+            repo: The model (Hugging Face repository) as typed.
+
+        Returns:
+            The run id. A plan without run steps can be shown, but not approved.
+
+        Raises:
+            ValidationError: For an unknown task type, sessions out of range, a model that can't
+                be found, or while another autotune run is waiting or running.
+        """
+        if task_type not in autotune_mod.TASK_TYPES:
+            raise ValidationError("Unknown task type.")
+        number = _int_in(sessions, MIN_USERS, MAX_USERS, "Sessions at the same time")
+        self._refuse_active_autotune()
+        info = self.inspect_model(repo)
+        plan = autotune_mod.make_plan(
+            task_type,
+            number,
+            info.repo,
+            info.revision,
+            self._autotune_candidates(info),
+            self.autotune_facts(),
+            self._autotune_estimator(info, number),
+        )
+        vendor = self.desktops.gpu_vendor().value
+        with self.db.transaction():
+            run_id = self.db.scalar(
+                "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, skipped, "
+                "created_by) VALUES (?, ?, ?, ?, 'planned', ?, ?) RETURNING id",
+                [info.repo, info.revision, task_type, number, "\n".join(plan.skipped), actor],
+            )
+            for position, step in enumerate(plan.steps):
+                option = step.option
+                image = ""
+                if option is not None:
+                    image = (
+                        self.settings.vllm_image
+                        if option.engine == "vllm"
+                        else llamacpp_image(self.settings, vendor, option.backend)
+                    )
+                self.db.execute(
+                    "INSERT INTO autotune_steps (run_id, position, kind, text, seconds, bytes, "
+                    "quant, model_file, engine, backend, image, tokens, sessions, host_bytes) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        run_id,
+                        position,
+                        step.kind,
+                        step.text,
+                        step.seconds,
+                        step.bytes,
+                        step.quant,
+                        step.model_file,
+                        option.engine if option else "",
+                        option.backend if option else "",
+                        image,
+                        option.tokens if option else None,
+                        option.sessions if option else None,
+                        option.host_bytes if option else 0,
+                    ],
+                )
+        self.db.audit(actor, "ai.autotune.plan", info.repo, f"{task_type} sessions={number}")
+        return run_id
+
+    def _refuse_active_autotune(self, other_than: int | None = None) -> None:
+        """Refuse while an autotune run is waiting or running: one runs at a time.
+
+        Args:
+            other_than: A run that does not count.
+
+        Raises:
+            ValidationError: When another run is waiting or running.
+        """
+        active = self.db.scalar(
+            "SELECT id FROM autotune_runs WHERE status IN ('queued', 'running', 'cancelling') "
+            "AND id <> ? LIMIT 1",
+            [other_than or 0],
+        )
+        if active:
+            raise ValidationError(
+                f"Autotune run {active} is waiting or running. Wait for it, or cancel it."
+            )
+
+    def approve_autotune(self, actor: str, run_id: int) -> None:
+        """Approve a plan: its steps then run, one after the other.
+
+        Args:
+            actor: Name recorded in the audit log.
+            run_id: The run.
+
+        Raises:
+            ValidationError: For an unknown run, one that is not a plan, one without run steps,
+                or while another run is waiting or running.
+        """
+        run = self.get_autotune(run_id)
+        if run is None or run["status"] != "planned":
+            raise ValidationError("Only a plan that has not run yet can be approved.")
+        if not run["runs"]:
+            raise ValidationError("The plan has no options to test.")
+        self._refuse_active_autotune(run_id)
+        self.db.execute(
+            "UPDATE autotune_runs SET status = 'queued', approved_by = ? WHERE id = ? "
+            "AND status = 'planned'",
+            [actor, run_id],
+        )
+        self.db.audit(actor, "ai.autotune.approve", run["repo"], f"run={run_id}")
+
+    def cancel_autotune(self, actor: str, run_id: int) -> None:
+        """Cancel a plan or a run; a running step stops, finished steps keep their results.
+
+        Args:
+            actor: Name recorded in the audit log.
+            run_id: The run.
+
+        Raises:
+            ValidationError: When the run is already finished.
+        """
+        run = self.get_autotune(run_id)
+        if run is None or run["status"] not in ("planned", "queued", "running"):
+            raise ValidationError("Only a plan, or a run that is waiting or running, can stop.")
+        status = "cancelling" if run["status"] == "running" else "cancelled"
+        self.db.execute(
+            "UPDATE autotune_runs SET status = ?, finished_at = CASE WHEN ? = 'cancelled' "
+            "THEN now() ELSE finished_at END WHERE id = ?",
+            [status, status, run_id],
+        )
+        if status == "cancelled":
+            self.db.execute(
+                "UPDATE autotune_steps SET status = 'cancelled' WHERE run_id = ? "
+                "AND status = 'planned'",
+                [run_id],
+            )
+        self.db.audit(actor, "ai.autotune.cancel", run["repo"], f"run={run_id}")
+
+    def get_autotune(self, run_id: int) -> dict[str, Any] | None:
+        """Return an autotune run with its steps and the size of its plan.
+
+        Args:
+            run_id: The run.
+
+        Returns:
+            The run's row, with ``steps`` (rows, in order), ``skipped`` as a list, ``runs``,
+            ``download_bytes``, ``seconds`` and ``summary`` (e.g. "4 runs, 48 GB download,
+            >90 min"); None for an unknown run.
+        """
+        run = self.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run_id])
+        if run is None:
+            return None
+        steps = self.db.all(
+            "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run_id]
+        )
+        runs = sum(1 for step in steps if step["kind"] == "run")
+        download = sum(step["bytes"] for step in steps if step["kind"] == "download")
+        seconds = sum(step["seconds"] for step in steps)
+        return run | {
+            "steps": steps,
+            "skipped": [line for line in run["skipped"].split("\n") if line],
+            "runs": runs,
+            "download_bytes": download,
+            "seconds": seconds,
+            "summary": autotune_mod.summary_text(runs, download, seconds),
+            "task_label": autotune_mod.TASK_TYPES[run["task_type"]].label,
+        }
+
+    def list_autotunes(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return the latest autotune runs, newest first.
+
+        Args:
+            limit: How many.
+
+        Returns:
+            Their rows.
+        """
+        return self.db.all("SELECT * FROM autotune_runs ORDER BY id DESC LIMIT ?", [limit])
 
     def model_library(self) -> tuple[list[LocalModel], Space, list[dict[str, Any]]]:
         """Return what the AI page shows: downloaded models, disk space and downloads.
