@@ -139,6 +139,8 @@ class Estimate:
     share: float = GPU_SHARE  # of the GPU the engine may use
     experts: float = 0.0  # part of ``weights``: routed experts that can stay in host memory
     lazy: float = 0.0  # not in ``weights``: tensors that llama.cpp reads from disk when needed
+    # Contexts that the full-attention layers keep: llama.cpp keeps one for each user (#120).
+    contexts: int = 1
 
     @property
     def total(self) -> float:
@@ -180,6 +182,8 @@ class Estimate:
     ) -> int | None:
         """Return the longest context whose KV cache fits next to the weights.
 
+        With llama.cpp, the context of each user: each one keeps its own (``contexts``).
+
         Args:
             gpu_bytes: Total memory of the GPU.
             kv_limit: Largest KV cache the GPU can hold, or None for no limit.
@@ -200,7 +204,7 @@ class Estimate:
         if self.shape.kv_per_token == 0:  # only sliding windows: the context costs nothing more
             tokens = self.shape.max_context or 0 if room >= 0 else 0
         else:
-            tokens = max(int(room // self.shape.kv_per_token), 0)
+            tokens = max(int(room // (self.shape.kv_per_token * self.contexts)), 0)
         return min(tokens, self.shape.max_context) if self.shape.max_context else tokens
 
 
@@ -213,6 +217,7 @@ def estimate(
     experts: float = 0.0,
     lazy: float = 0.0,
     seqs: int = VLLM_SEQS,
+    contexts: int = 1,
 ) -> Estimate:
     """Estimate the GPU memory for serving a model.
 
@@ -225,6 +230,9 @@ def estimate(
         experts: llama.cpp: bytes of routed experts (part of ``weights``).
         lazy: llama.cpp: bytes read from disk when needed (part of ``weights``, left out).
         seqs: Requests served at the same time, for a shape read from ``config``.
+        contexts: llama.cpp: the users at the same time. Each keeps its own cache of the full
+            context, so one user's long prompt never takes the room of another (#120). vLLM
+            shares one cache and makes requests wait when it is full: 1.
 
     Returns:
         The estimate.
@@ -234,8 +242,12 @@ def estimate(
         context = min(context, shape.max_context)
     kv_cache = shape.kv_cache(context) if shape else None
     if engine == "llamacpp":
+        if shape is not None:
+            kv_cache += shape.kv_per_token * context * (contexts - 1)
         overhead, share = LLAMACPP_OVERHEAD_BYTES, LLAMACPP_SHARE
-        return Estimate(weights - lazy, kv_cache, overhead, context, shape, share, experts, lazy)
+        return Estimate(
+            weights - lazy, kv_cache, overhead, context, shape, share, experts, lazy, contexts
+        )
     overhead, share = OVERHEAD_BYTES + OVERHEAD_SHARE * weights, GPU_SHARE
     return Estimate(weights, kv_cache, overhead, context, shape, share)
 

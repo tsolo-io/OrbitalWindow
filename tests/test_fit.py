@@ -451,6 +451,19 @@ def test_linear_attention_state_leaves_less_room_for_the_context():
     assert without - with_state == 2 * fit.GIB // plain.kv_per_token
 
 
+def test_llamacpp_cache_for_each_user():
+    """llama.cpp keeps a context for each user: the cache and the longest context follow (#120)."""
+    shape = fit.Shape(layers=10, kv_heads=2, head_dim=256, kv_bytes=2, max_context=None)
+    one = fit.estimate(20e9, None, 65536, shape, "llamacpp")
+    two = fit.estimate(20e9, None, 65536, shape, "llamacpp", contexts=2)
+    assert two.kv_cache - one.kv_cache == shape.kv_per_token * 65536 == 1.25 * fit.GIB
+    gpu = 32 * fit.GIB
+    assert two.max_context(gpu) == one.max_context(gpu) // 2
+    assert fit.suggest_context(two, gpu) == fit.SUGGESTED_CONTEXT  # Qwen3.6-35B-A3B: it fits
+    vllm = fit.estimate(20e9, None, 65536, shape, contexts=2)  # vLLM shares one cache
+    assert vllm.kv_cache == fit.estimate(20e9, None, 65536, shape).kv_cache
+
+
 def test_vllm_windows_follow_the_users():
     """With vLLM, each request keeps its own sliding window."""
     config = {

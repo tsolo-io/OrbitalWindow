@@ -84,6 +84,8 @@ def fit_details(estimate: Estimate, verdict: Verdict, gpu: Gpu | None) -> None:
     parts = f"weights {gb(estimate.weights)}"
     if estimate.kv_cache is not None:
         parts += f" + cache {gb(estimate.kv_cache)} for {estimate.context:,} tokens"
+        if estimate.contexts > 1:
+            parts += f" per session × {estimate.contexts} sessions"
     parts += f" + overhead {gb(estimate.overhead)}"
     ui.label(f"GPU memory needed: about {gb(estimate.total)} ({parts})")
     if estimate.experts:

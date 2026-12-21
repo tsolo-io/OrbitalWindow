@@ -48,7 +48,8 @@ DEFAULT_USERS = 4
 # garbage, so vLLM's whole cache must stay one block below that).
 XE_HPG_NAMES = ("Arc A", "Flex 1")
 XE_HPG_KV_BYTES = int(3.75 * 1024**3)
-# llama.cpp (ADR 0039): the requests served at once share one KV cache of the session's context.
+# llama.cpp (ADR 0039): each request served at once has its own KV cache of the session's
+# context (ADR 0052). A shared cache let one user's long prompt make another user's fail (#120).
 # GPU cache for the experts of a MoE model that stay in host memory (--moe-cache-mib). 4 GiB
 # doubled the speed of Qwen4-35B-A3B on an RTX 5080, next to --fit (#95), and gave 39 % more with
 # 10 users on an R9700 with ROCm (#97). fit.LLAMACPP_MOE_CACHE_BYTES must be the same size.
@@ -320,13 +321,14 @@ def llamacpp_spec(
             "0.0.0.0",
             "--port",
             str(PORT),
+            # One context for each user: without --kv-unified, llama.cpp gives each slot
+            # ctx-size / parallel tokens. Whole 256-token blocks, so the division is exact.
             "--ctx-size",
-            str(request.context),
+            str(-(-request.context // 256) * 256 * request.users),
             # No --n-gpu-layers: llama.cpp's --fit (on by default) puts as much as fits on the
             # GPU and keeps the experts of a large MoE model in host memory (#97).
             "--parallel",
             str(request.users),
-            "--kv-unified",
             "--jinja",  # the model's own chat template: tool calls and thinking
             "--no-webui",
             # Experts in host memory: the cache, and no mmap. llama.cpp recommends --load-mode none
@@ -427,9 +429,10 @@ class SessionState:
     status: str  # stopped | starting | running | failed
     repo: str = ""
     gpu_index: int | None = None
-    context: int | None = None
+    context: int | None = None  # tokens per session
     gpu_share: float | None = None
     public: bool = False
+    sessions: int | None = None  # requests served at the same time; None for older rows
     started_by: str = ""
     started_at: datetime | None = None
     error: str = ""
@@ -527,6 +530,7 @@ class AiSessions:
             repo=row["repo"],
             gpu_index=row["gpu_index"],
             context=row["context"],
+            sessions=row.get("sessions"),
             gpu_share=row["gpu_share"],
             public=row["public"],
             started_by=row["started_by"],
@@ -577,12 +581,13 @@ class AiSessions:
                     )
                 container.remove(force=True)  # a failed or stopped one
             session_id = self._db.scalar(
-                "INSERT INTO ai_sessions (repo, gpu_index, context, gpu_share, public, status, "
-                "started_by) VALUES (?, ?, ?, ?, ?, 'started', ?) RETURNING id",
+                "INSERT INTO ai_sessions (repo, gpu_index, context, sessions, gpu_share, public, "
+                "status, started_by) VALUES (?, ?, ?, ?, ?, ?, 'started', ?) RETURNING id",
                 [
                     request.repo,
                     request.gpu_index,
                     request.context,
+                    request.users,
                     request.gpu_share,
                     request.public,
                     actor,
