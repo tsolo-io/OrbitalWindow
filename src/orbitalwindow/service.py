@@ -1683,12 +1683,18 @@ class Service:
             limit: Maximum number of rows.
 
         Returns:
-            Benchmark rows with ``suite_label`` and ``seconds`` (run time) added.
+            Benchmark rows with ``suite_label`` and ``seconds`` (run time) added, and the
+            ``autotune_*`` settings when an autotune run made the benchmark (#122).
         """
         rows = self.db.all(
-            "SELECT *, extract(epoch FROM coalesce(finished_at, localtimestamp) - started_at) "
-            "AS seconds "
-            f"FROM benchmarks ORDER BY status IN {BENCH_ACTIVE!r} DESC, id DESC LIMIT ?",
+            "SELECT b.*, "
+            "extract(epoch FROM coalesce(b.finished_at, localtimestamp) - b.started_at) "
+            "AS seconds, "
+            "s.run_id AS autotune_run, s.engine AS autotune_engine, "
+            "s.backend AS autotune_backend, s.quant AS autotune_quant, "
+            "s.sessions AS autotune_sessions "
+            "FROM benchmarks b LEFT JOIN autotune_steps s ON s.benchmark_id = b.id "
+            f"ORDER BY b.status IN {BENCH_ACTIVE!r} DESC, b.id DESC LIMIT ?",
             [limit],
         )
         return [row | {"suite_label": SUITES[row["suite"]].label} for row in rows]
@@ -2028,6 +2034,7 @@ class Service:
             "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run_id]
         )
         runs = sum(1 for step in steps if step["kind"] == "run")
+        to_run = sum(1 for step in steps if step["kind"] == "run" and step["status"] == "planned")
         download = sum(step["bytes"] for step in steps if step["kind"] == "download")
         seconds = sum(step["seconds"] for step in steps)
         return run | {
@@ -2036,9 +2043,105 @@ class Service:
             "runs": runs,
             "download_bytes": download,
             "seconds": seconds,
-            "summary": autotune_mod.summary_text(runs, download, seconds),
+            "summary": autotune_mod.summary_text(to_run, download, seconds),
+            "took_seconds": (
+                (run["finished_at"] - run["started_at"]).total_seconds()
+                if run["finished_at"] and run["started_at"]
+                else None
+            ),
             "task_label": autotune_mod.TASK_TYPES[run["task_type"]].label,
         }
+
+    def plan_use_settings(self, actor: str, step_id: int) -> int:
+        """Plan to use the settings of a tested option again: "Use these settings".
+
+        The plan is a small autotune run: download the quant when it is no longer on the server,
+        then the finish step deletes the other quant and starts these settings. The tested step is
+        copied with its results, so the finish step chooses it. The admin approves it as any plan.
+
+        Args:
+            actor: Name recorded in the audit log.
+            step_id: A run step that passed its tests.
+
+        Returns:
+            The new run's id.
+
+        Raises:
+            ValidationError: For a step that did not pass, a vLLM option whose weights are no
+                longer on the server, or while another run waits or runs.
+        """
+        step = self.db.one(
+            "SELECT * FROM autotune_steps WHERE id = ? AND kind = 'run' AND status = 'done'",
+            [step_id],
+        )
+        if step is None:
+            raise ValidationError("Only an option that passed its tests can be used.")
+        old = self.db.one("SELECT * FROM autotune_runs WHERE id = ?", [step["run_id"]])
+        self._refuse_active_autotune()
+        local = next((m for m in self.models.models() if m.repo == old["repo"]), None)
+        steps: list[dict[str, Any]] = []
+        on_server = local is not None and (
+            any(q.name == step["model_file"] for q in local.ggufs)
+            if step["engine"] == "llamacpp"
+            else local.has_safetensors
+        )
+        if not on_server:
+            if step["engine"] != "llamacpp":
+                raise ValidationError(
+                    f"The weights of {old['repo']} are no longer on the server. Download them on "
+                    "the AI page first."
+                )
+            info = self.hub.inspect(old["repo"], old["revision"], self.hf_token())
+            size = info.gguf_model(step["model_file"]).bytes
+            seconds = size / max(self.autotune_facts().download_speed, 1.0)
+            text = (
+                f"Download {old['repo']} {step['quant']}: {autotune_mod.gb_text(size)} download, "
+                f"{autotune_mod.time_text(seconds)}"
+            )
+            steps.append({"kind": "download", "text": text, "seconds": seconds, "bytes": size})
+        steps.append({"kind": "run", "status": "done", "text": step["text"]})
+        others = [q.quant or q.name for q in (local.ggufs if local else [])]
+        others = [q for q in others if q != step["quant"]]
+        finish = "Start these settings."
+        if others and step["engine"] == "llamacpp":
+            finish = f"Delete {', '.join(others)}. Then start these settings."
+        steps.append({"kind": "finish", "text": finish, "seconds": autotune_mod.FINISH_SECONDS})
+        copied = (
+            "quant, model_file, engine, backend, image, tokens, sessions, host_bytes, errors, "
+            "first_word_seconds, session_tokens_per_second, total_tokens_per_second, gpu_bytes, "
+            "benchmark_id, plus_score"
+        )
+        with self.db.transaction():
+            run_id = self.db.scalar(
+                "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, "
+                "created_by) VALUES (?, ?, ?, ?, 'planned', ?) RETURNING id",
+                [old["repo"], old["revision"], old["task_type"], step["sessions"], actor],
+            )
+            for position, new in enumerate(steps):
+                if new["kind"] == "run":
+                    self.db.execute(
+                        f"INSERT INTO autotune_steps (run_id, position, kind, status, text, "
+                        f"{copied}) SELECT ?, ?, 'run', 'done', text, {copied} "
+                        "FROM autotune_steps WHERE id = ?",
+                        [run_id, position, step_id],
+                    )
+                else:
+                    self.db.execute(
+                        "INSERT INTO autotune_steps (run_id, position, kind, text, seconds, bytes, "
+                        "quant, model_file) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            run_id,
+                            position,
+                            new["kind"],
+                            new["text"],
+                            new.get("seconds", 0),
+                            new.get("bytes", 0),
+                            step["quant"] if new["kind"] == "download" else "",
+                            step["model_file"] if new["kind"] == "download" else "",
+                        ],
+                    )
+        self.db.audit(actor, "ai.autotune.use", old["repo"], f"step={step_id}")
+        return run_id
 
     def list_autotunes(self, limit: int = 50) -> list[dict[str, Any]]:
         """Return the latest autotune runs, newest first.

@@ -236,6 +236,11 @@ env: {}                     # extra container environment
   the model's maximum (benchmarks use 8,192). The dashboard's AI card shows every user the running
   context. With llama.cpp the context is in tokens per session: each of the sessions at the same time
   has its own cache (`--ctx-size` = context × users, no `--kv-unified`; #120, ADR 0052).
+- **Autotune (#122, ADR 0053):** `/ai/autotune`. The admin gives a task type (coding first),
+  the sessions at the same time and a model; `autotune.make_plan` chooses the engine/backend and
+  quant options from the server's facts and lists download, run and finish steps with rough
+  estimates. An approved plan runs in `autotune_runner.Autotuner` (tests in `bench/load.py`,
+  HumanEval+ as a benchmark); the finish step deletes the losing quants and starts the best.
 - **Chat (#18, ADR 0028):** Open WebUI `ow-openwebui` on port 8443 (Traefik entrypoint `ai`)
   while the session runs. It signs users in from the forwardAuth headers `X-OW-Email`/`Name`/`Role`
   and offers per-user API keys (`Bearer sk-…` skips forwardAuth). Its data is in `state/openwebui`.
