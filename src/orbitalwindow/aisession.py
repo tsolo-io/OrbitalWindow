@@ -35,7 +35,7 @@ ROUTER = "ow-ai-api"
 API_PREFIX = "/v1"
 MOUNT = "/models"
 MIN_CONTEXT = 256
-# Requests served at once: the "users at the same time" setting on the AI page (#98). More
+# Requests served at once: the "sessions at the same time" setting on the AI page (#98). More
 # requests wait in the engine's queue. vLLM's own default is 256; hybrid models such as Qwen3.5
 # need a state block per request and fail to start when the GPU share has fewer blocks than this,
 # and fewer also means fewer CUDA graphs to capture at start.

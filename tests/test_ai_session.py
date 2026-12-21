@@ -507,7 +507,7 @@ def test_context_typed_in_a_number_field(service, model_on_disk):
 
 
 def test_users_go_to_each_engine():
-    """The "users at the same time" setting is llama.cpp's --parallel and vLLM's --max-num-seqs."""
+    """The sessions at the same time are llama.cpp's --parallel and vLLM's --max-num-seqs."""
     from dataclasses import replace
 
     from orbitalwindow.config import Settings
@@ -545,7 +545,7 @@ def test_ai_users_setting(service, model_on_disk, gguf_on_disk):
     """The setting is 4 until it is set, 2 to 20, audited, and used by the next start (#98)."""
     assert service.ai_users() == 4
     for value in (1, 21, "lots", 2.5):
-        with pytest.raises(ValidationError, match="Users at the same time"):
+        with pytest.raises(ValidationError, match="Sessions at the same time"):
             service.set_ai_users("boss", value)
     assert service.set_ai_users("boss", 10.0) == 10  # number fields give floats
     assert service.ai_users() == 10

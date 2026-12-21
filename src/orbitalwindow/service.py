@@ -1032,7 +1032,7 @@ class Service:
         """Return how many requests the AI session serves at the same time (#98).
 
         Returns:
-            The "users at the same time" setting, ``DEFAULT_USERS`` when it is not set.
+            The "sessions at the same time" setting, ``DEFAULT_USERS`` when it is not set.
         """
         try:
             users = int(self.db.get_setting("ai_users") or DEFAULT_USERS)
@@ -1055,7 +1055,7 @@ class Service:
         Raises:
             ValidationError: When it is not a whole number from ``MIN_USERS`` to ``MAX_USERS``.
         """
-        number = _int_in(users, MIN_USERS, MAX_USERS, "Users at the same time")
+        number = _int_in(users, MIN_USERS, MAX_USERS, "Sessions at the same time")
         if number != self.ai_users():
             self.db.set_setting("ai_users", str(number))
             self.db.audit(actor, "settings.ai_users", "", str(number))

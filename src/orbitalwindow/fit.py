@@ -29,7 +29,7 @@ OVERHEAD_SHARE = 0.05  # of the weights: activations grow with the model
 # llama.cpp needs only its compute buffers (measured on an A770: weights + KV cache are within a
 # few hundred MB of the GPU memory used, for gpt-oss-20b and Qwen3.5-9B).
 LLAMACPP_OVERHEAD_BYTES = 0.5e9
-# Requests served at the same time when none are given (the "users at the same time" setting);
+# Requests served at the same time when none are given (the "sessions at the same time" setting);
 # with vLLM, each keeps its own sliding window.
 VLLM_SEQS = 4
 DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
@@ -230,7 +230,7 @@ def estimate(
         experts: llama.cpp: bytes of routed experts (part of ``weights``).
         lazy: llama.cpp: bytes read from disk when needed (part of ``weights``, left out).
         seqs: Requests served at the same time, for a shape read from ``config``.
-        contexts: llama.cpp: the users at the same time. Each keeps its own cache of the full
+        contexts: llama.cpp: the sessions at the same time. Each keeps its own cache of the full
             context, so one user's long prompt never takes the room of another (#120). vLLM
             shares one cache and makes requests wait when it is full: 1.
 

@@ -27,7 +27,7 @@ SKIP_RE = re.compile(r"(^|/)(mmproj|imatrix|mtp)[^/]*$|(^|/)mtp/", re.IGNORECASE
 QUANT_RE = re.compile(r"(?:^|[-_.])((?:I?Q\d[A-Z0-9_]*)|BF16|F16|F32)(?:[-_.]|$)", re.IGNORECASE)
 PREFERRED = "Q4_K_M"  # the usual balance of size and quality
 KV_BYTES = 2  # llama.cpp keeps the KV cache in float16 by default
-# llama.cpp's sliding-window cache: one window per request slot (the "users at the same time"
+# llama.cpp's sliding-window cache: one window per request slot (the "sessions at the same time"
 # setting) plus a batch (n_ubatch), rounded up to 256 cells. gpt-oss-20b: 128 × 4 + 512 = 1,024
 # cells.
 SWA_SEQS = 4  # the slots when none are given

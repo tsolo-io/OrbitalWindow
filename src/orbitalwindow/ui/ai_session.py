@@ -59,7 +59,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                     "Tokens per session", value=SUGGESTED_CONTEXT, min=256, step=1024
                 ).classes("w-40")
                 users_in = ui.number(
-                    "Users at the same time",
+                    "Sessions at the same time",
                     value=svc.ai_users(),
                     min=MIN_USERS,
                     max=MAX_USERS,
@@ -240,7 +240,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
         await refresh()
 
     async def on_users() -> None:
-        """Save the "users at the same time" setting and update the estimate."""
+        """Save the "sessions at the same time" setting and update the estimate."""
         try:
             users = await run.io_bound(svc.set_ai_users, actor, users_in.value)
         except ValidationError as exc:
