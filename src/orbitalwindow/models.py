@@ -341,13 +341,39 @@ class LocalModel:
         Returns:
             The GGUF model (one quantisation per folder), or None if there is none.
         """
+        found = self.ggufs
+        return found[0] if found else None
+
+    @property
+    def ggufs(self) -> list[GgufModel]:
+        """Return every GGUF model (quant) in the folder: one, or two during an autotune run.
+
+        Returns:
+            The models, smallest first.
+        """
         files = [
             (str(file.relative_to(self.path)), file.stat().st_size)
             for file in self.path.rglob("*.gguf")
             if HF_META_DIR not in file.relative_to(self.path).parts
         ]
-        found = gguf_mod.group_files(files)
-        return found[0] if found else None
+        return gguf_mod.group_files(files)
+
+    def gguf_named(self, name: str) -> GgufModel:
+        """Return one GGUF model of the folder by its file name.
+
+        Args:
+            name: The file to load (the first part of a split model).
+
+        Returns:
+            The model.
+
+        Raises:
+            ValidationError: When the folder has no such file.
+        """
+        for found in self.ggufs:
+            if found.name == name:
+                return found
+        raise ValidationError(f"{self.repo} has no GGUF file {name} on the server.")
 
     @property
     def has_safetensors(self) -> bool:

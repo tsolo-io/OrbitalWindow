@@ -425,6 +425,16 @@ def join_network(network: Any, containers: tuple[str, ...]) -> None:
 
 
 @dataclass(frozen=True)
+class SessionChoice:
+    """Settings of an AI session start instead of the AI settings: autotune's options (#122)."""
+
+    engine: str  # vllm | llamacpp
+    backend: str  # llama.cpp on AMD: rocm | vulkan; otherwise ignored
+    model_file: str  # the GGUF file; "" for vLLM
+    users: int  # sessions at the same time
+
+
+@dataclass(frozen=True)
 class SessionState:
     status: str  # stopped | starting | running | failed
     repo: str = ""
