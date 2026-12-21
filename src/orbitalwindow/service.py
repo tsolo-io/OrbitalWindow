@@ -957,6 +957,7 @@ class Service:
                 engine="llamacpp",
                 experts=layout.experts if layout else 0,
                 lazy=layout.lazy if layout else 0,
+                contexts=self.ai_users(),
             )
         else:
             weights = sum(size for path, size in info.files if path.endswith(".safetensors"))
@@ -1002,6 +1003,7 @@ class Service:
                 "llamacpp",
                 layout.experts if layout else 0,
                 layout.lazy if layout else 0,
+                contexts=users,
             )
         return fit_mod.estimate(model.weights, model.config(), context, seqs=users)
 
@@ -1030,7 +1032,7 @@ class Service:
         """Return how many requests the AI session serves at the same time (#98).
 
         Returns:
-            The "users at the same time" setting, ``DEFAULT_USERS`` when it is not set.
+            The "sessions at the same time" setting, ``DEFAULT_USERS`` when it is not set.
         """
         try:
             users = int(self.db.get_setting("ai_users") or DEFAULT_USERS)
@@ -1053,7 +1055,7 @@ class Service:
         Raises:
             ValidationError: When it is not a whole number from ``MIN_USERS`` to ``MAX_USERS``.
         """
-        number = _int_in(users, MIN_USERS, MAX_USERS, "Users at the same time")
+        number = _int_in(users, MIN_USERS, MAX_USERS, "Sessions at the same time")
         if number != self.ai_users():
             self.db.set_setting("ai_users", str(number))
             self.db.audit(actor, "settings.ai_users", "", str(number))
@@ -1479,6 +1481,7 @@ class Service:
             "url": self.api_url(),
             "model": state.repo if running else "",
             "context": state.context if running else None,
+            "sessions": state.sessions if running else None,
             "fim": self.fim_support(state.repo) if running else None,
             "key": self.db.scalar("SELECT key FROM llm_keys WHERE user_id = ?", [user_id]),
             "error": "" if self.gateway.ready() else "The API is starting. Try again soon.",

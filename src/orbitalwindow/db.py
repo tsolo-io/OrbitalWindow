@@ -207,6 +207,9 @@ MIGRATIONS: list[str] = [
         created_at TIMESTAMP NOT NULL DEFAULT current_timestamp
     );
     """,
+    # 3: the sessions at the same time of each AI session, shown next to its tokens per session
+    # (#120). NULL for sessions started before.
+    "ALTER TABLE ai_sessions ADD COLUMN sessions INTEGER;",
 ]
 
 

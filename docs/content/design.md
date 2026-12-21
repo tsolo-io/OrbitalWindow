@@ -234,7 +234,8 @@ env: {}                     # extra container environment
 - **Context (#38, ADR 0031):** the fit check plans for 32,768 tokens, the least coding tools such
   as OpenCode need. A session starts with the longest context that fits, up to 65,536 tokens and
   the model's maximum (benchmarks use 8,192). The dashboard's AI card shows every user the running
-  context.
+  context. With llama.cpp the context is in tokens per session: each of the sessions at the same time
+  has its own cache (`--ctx-size` = context × users, no `--kv-unified`; #120, ADR 0052).
 - **Chat (#18, ADR 0028):** Open WebUI `ow-openwebui` on port 8443 (Traefik entrypoint `ai`)
   while the session runs. It signs users in from the forwardAuth headers `X-OW-Email`/`Name`/`Role`
   and offers per-user API keys (`Bearer sk-…` skips forwardAuth). Its data is in `state/openwebui`.

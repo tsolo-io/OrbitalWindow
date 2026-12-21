@@ -94,6 +94,7 @@ nav = [
     { "0049 AI usage from the gateway" = "adr/0049-ai-usage-from-the-gateway.md" },
     { "0050 llama.cpp on AMD, users" = "adr/0050-amd-llama-cpp-backend-and-users.md" },
     { "0051 Tsolo brand page frame" = "adr/0051-tsolo-brand-page-frame.md" },
+    { "0052 llama.cpp tokens for each session" = "adr/0052-llama-cpp-context-for-each-user.md" },
   ] },
 ]
 

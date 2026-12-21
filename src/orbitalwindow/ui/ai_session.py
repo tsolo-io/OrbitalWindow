@@ -56,10 +56,10 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                 model_in = ui.select([], label="Model").classes("min-w-[20rem]")
                 gpu_in = ui.select({}, label="GPU").classes("min-w-[16rem]")
                 context_in = ui.number(
-                    "Context (tokens)", value=SUGGESTED_CONTEXT, min=256, step=1024
+                    "Tokens per session", value=SUGGESTED_CONTEXT, min=256, step=1024
                 ).classes("w-40")
                 users_in = ui.number(
-                    "Users at the same time",
+                    "Sessions at the same time",
                     value=svc.ai_users(),
                     min=MIN_USERS,
                     max=MAX_USERS,
@@ -70,7 +70,8 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                 "How many requests the model answers at the same time. More requests are "
                 "accepted, but they wait in a queue. Fewer is better: each answer comes faster, "
                 "and the model needs less GPU memory. Set it to the number of people who use the "
-                "model at the same time."
+                "model at the same time. With llama.cpp, each session has its own tokens: the "
+                "GPU memory for the tokens is multiplied by the sessions."
             ).classes("text-caption text-grey-7")
             with ui.row().classes("items-center gap-2 w-full") as share_row:
                 ui.label("GPU memory for the model:")
@@ -239,7 +240,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
         await refresh()
 
     async def on_users() -> None:
-        """Save the "users at the same time" setting and update the estimate."""
+        """Save the "sessions at the same time" setting and update the estimate."""
         try:
             users = await run.io_bound(svc.set_ai_users, actor, users_in.value)
         except ValidationError as exc:

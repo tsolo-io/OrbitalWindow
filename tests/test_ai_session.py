@@ -110,7 +110,7 @@ def test_llamacpp_spec_per_vendor():
     intel = session_spec(replace(base, gpu_vendor="intel"), settings, "k", 7)
     assert intel["image"] == "ghcr.io/ggml-org/llama.cpp:server-intel-v1.2.0"
     assert intel["command"][:2] == ["--model", "/models/Qwen/Qwen3-0.6B/Qwen3-8B-Q4_K_M.gguf"]
-    assert intel["command"][intel["command"].index("--ctx-size") + 1] == "8192"
+    assert intel["command"][intel["command"].index("--ctx-size") + 1] == "32768"  # 4 users
     assert intel["environment"]["LLAMA_API_KEY"] == "k" and "k" not in intel["command"]
     assert intel["environment"]["ONEAPI_DEVICE_SELECTOR"] == "level_zero:1"
     assert intel["devices"] == ["/dev/dri:/dev/dri:rwm"] and intel["device_requests"] == []
@@ -451,6 +451,10 @@ def test_start_with_llamacpp(service, model_on_disk, gguf_on_disk):
         service.start_ai_session("boss", "Qwen/Qwen3-0.6B", 0, 8192, 0.5)
     service.db.set_setting("gpu_vendor", "amd")
     defaults = service.session_defaults("Qwen/Qwen3-8B-GGUF")
+    # 4 users, each with its own cache (#120): 4 × 40,960 tokens do not fit on the 16 GB GPU.
+    assert defaults["context"] == 26624
+    service.db.set_setting("ai_users", "2")
+    defaults = service.session_defaults("Qwen/Qwen3-8B-GGUF")
     assert defaults["context"] == 40960  # the model's maximum: the GGUF metadata's
     assert defaults["estimate"].shape.layers == 36
     service.start_ai_session("boss", "Qwen/Qwen3-8B-GGUF", 0, 32768, "ignored")
@@ -503,7 +507,7 @@ def test_context_typed_in_a_number_field(service, model_on_disk):
 
 
 def test_users_go_to_each_engine():
-    """The "users at the same time" setting is llama.cpp's --parallel and vLLM's --max-num-seqs."""
+    """The sessions at the same time are llama.cpp's --parallel and vLLM's --max-num-seqs."""
     from dataclasses import replace
 
     from orbitalwindow.config import Settings
@@ -516,11 +520,32 @@ def test_users_go_to_each_engine():
     assert command[command.index("--max-num-seqs") + 1] == "12"
 
 
+def test_llamacpp_gives_each_user_the_whole_context():
+    """Each user has its own cache of the context: no shared cache that one user can fill (#120).
+
+    With --kv-unified, two OpenCode prompts of 48K and 35K tokens in a 64K session made each
+    other fail with "Context size has been exceeded", again at each retry.
+    """
+    from dataclasses import replace
+
+    from orbitalwindow.config import Settings
+
+    settings = Settings(root="/srv/ow", hostname="h")
+    llama = replace(REQUEST, engine="llamacpp", model_file="m.gguf", context=65536, users=2)
+    command = session_spec(llama, settings, "k", 7)["command"]
+    assert "--kv-unified" not in command
+    assert command[command.index("--ctx-size") + 1] == str(2 * 65536)
+    # llama.cpp gives each slot ctx-size / parallel: whole 256-token blocks, never less.
+    odd = session_spec(replace(llama, context=65000, users=3), settings, "k", 7)["command"]
+    assert command[command.index("--parallel") + 1] == "2"
+    assert odd[odd.index("--ctx-size") + 1] == str(3 * 65024)
+
+
 def test_ai_users_setting(service, model_on_disk, gguf_on_disk):
     """The setting is 4 until it is set, 2 to 20, audited, and used by the next start (#98)."""
     assert service.ai_users() == 4
     for value in (1, 21, "lots", 2.5):
-        with pytest.raises(ValidationError, match="Users at the same time"):
+        with pytest.raises(ValidationError, match="Sessions at the same time"):
             service.set_ai_users("boss", value)
     assert service.set_ai_users("boss", 10.0) == 10  # number fields give floats
     assert service.ai_users() == 10
@@ -536,3 +561,16 @@ def test_ai_users_setting(service, model_on_disk, gguf_on_disk):
     assert kwargs["command"][kwargs["command"].index("--parallel") + 1] == "10"
     detail = service.db.scalar("SELECT detail FROM audit WHERE action = 'ai.session.start'")
     assert detail.endswith("users=10")
+
+
+def test_sessions_are_kept_and_shown(service, model_on_disk, gguf_on_disk):
+    """Each AI session keeps its sessions at the same time; the dashboard shows them (#120)."""
+    from orbitalwindow.ui.dashboard import sessions_text
+
+    service.update_settings("boss", {"ai_engine": "llamacpp"})
+    service.db.set_setting("ai_users", "2")
+    service.start_ai_session("boss", "Qwen/Qwen3-8B-GGUF", 0, 8192, 0)
+    row = service.db.one("SELECT * FROM ai_sessions ORDER BY id DESC LIMIT 1")
+    assert row["sessions"] == 2 and row["context"] == 8192
+    assert sessions_text(65536, 2) == "65,536 tokens per session, 2 sessions"
+    assert sessions_text(65536, None) == "65,536 tokens per session"  # started before #120

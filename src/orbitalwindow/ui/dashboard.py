@@ -416,7 +416,11 @@ def ai_card(auth: PageAuth) -> None:
         if access is None:  # None: the page closed or the app is stopping
             return
         api_url.set_text(f"Address (base URL): {access['url']}")
-        context = f", context {access['context']:,} tokens" if access["context"] else ""
+        context = (
+            f", {sessions_text(access['context'], access.get('sessions'))}"
+            if access["context"]
+            else ""
+        )
         api_model.set_text(f"Model: {access['model'] or '–'}{context}")
         key = access["key"]
         key_in.set_value(key or "")
@@ -469,8 +473,9 @@ def ai_card(auth: PageAuth) -> None:
         chat_ready = state.status == "running" and await run.io_bound(svc.chat_ready)
         chat_btn.set_visibility(chat_ready)
         context.set_text(
-            f"Context window: {state.context:,} tokens. That is how much text (your question, "
-            "the conversation so far and the answer) the model can work with at once."
+            f"Context window: {sessions_text(state.context, state.sessions)}. The tokens per "
+            "session are how much text (your question, the conversation so far and the answer) "
+            "the model can work with at once."
             if state.context
             else ""
         )
@@ -489,6 +494,22 @@ def ai_card(auth: PageAuth) -> None:
 
     ui.timer(0.1, guarded(auth, refresh), once=True)
     ui.timer(10.0, guarded(auth, refresh))
+
+
+def sessions_text(tokens: int, sessions: int | None) -> str:
+    """Say the context of the running model with the sessions it serves at the same time (#120).
+
+    Args:
+        tokens: Tokens per session.
+        sessions: Sessions served at the same time, or None when not known (older sessions).
+
+    Returns:
+        For example ``65,536 tokens per session, 2 sessions``.
+    """
+    text = f"{tokens:,} tokens per session"
+    if sessions:
+        text += f", {sessions} session" + ("s" if sessions != 1 else "")
+    return text
 
 
 def fim_text(support: FimSupport | None, url: str) -> str:
