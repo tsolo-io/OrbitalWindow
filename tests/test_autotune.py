@@ -109,7 +109,7 @@ def test_amd_plan_two_quants_two_backends():
         ("download", "Q6_K", ""),
         ("run", "Q6_K", "rocm"),
         ("run", "Q6_K", "vulkan"),
-        ("delete", "", ""),
+        ("finish", "", ""),
     ]
     q4, q6 = result.steps[1].option, result.steps[4].option
     assert q4.tokens == 131_072  # the target: it fits
@@ -176,7 +176,7 @@ def test_disk_too_small_drops_the_largest_download():
     result = plan(disk_free=25 * GIB)
     assert {step.quant for step in result.steps if step.kind == "run"} == {"Q4_K_M"}
     assert any("does not fit on the disk" in text for text in result.skipped)
-    assert result.steps[-1].kind == "run"  # one quant: nothing to delete
+    assert result.steps[-1].text == "Start the best option."  # one quant: nothing to delete
 
 
 def test_nothing_fits():
@@ -225,7 +225,7 @@ def test_plan_is_saved_and_shown(amd_server):
         ("download", "Q8_0", ""),
         ("run", "Q8_0", "rocm"),
         ("run", "Q8_0", "vulkan"),
-        ("delete", "", ""),
+        ("finish", "", ""),
     ]
     first_run = run["steps"][1]
     assert first_run["image"].endswith(":server-rocm-v1.2.0")

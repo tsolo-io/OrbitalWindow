@@ -34,8 +34,8 @@ for a task type and keeps the results, so that an admin can go back to tested se
   fit, up to the task type's target and the model's maximum. An option with fewer than the
   minimum is not tried; the plan says why.
 - **A plan that the admin approves.** The plan is made and saved first (status `planned`). It
-  lists the steps: **download** (size and time) and **run** (time), then the deletion of the
-  quants that do not win. The estimates are rough on purpose: downloads in whole GB rounded up,
+  lists the steps: **download** (size and time) and **run** (time), then **finish**: delete the
+  quants that do not win and start the best option, so that users have the model again. The estimates are rough on purpose: downloads in whole GB rounded up,
   times rounded up to 10 minutes (">20 min"). The download time comes from this server's past
   downloads. The plan says that the AI model is not available while autotune runs. Only an
   approved plan runs.

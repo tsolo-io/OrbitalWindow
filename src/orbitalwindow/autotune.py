@@ -6,7 +6,8 @@
 
 The admin gives a task type, the sessions at the same time and a model. ``make_plan`` chooses the
 options from the facts of the server and lists the steps: **download** a quant, **run** an option
-(start the model and test it), and at the end delete the quants that do not win. The admin
+(start the model and test it), and **finish**: delete the quants that do not win, then start the
+best option. The admin
 approves the plan before anything runs. The estimates are rough on purpose: downloads in whole GB
 rounded up, times rounded up to 10 minutes.
 
@@ -66,6 +67,7 @@ LOAD_TEST_SHARE = 0.9  # the load test fills each session to this share of its t
 SPEED_SECONDS = 120.0
 HUMANEVAL_SECONDS = 15 * 60.0  # when this server has run no HumanEval+ yet
 DOWNLOAD_BYTES_PER_SECOND = 50e6  # when this server has downloaded no model yet
+FINISH_SECONDS = 120.0  # delete the losers and start the best option
 
 _BITS_RE = re.compile(r"^I?Q(\d)")
 
@@ -172,7 +174,7 @@ class Option:
 
 @dataclass(frozen=True)
 class Step:
-    kind: str  # download | run | delete
+    kind: str  # download | run | finish (delete the losers, start the best)
     text: str
     seconds: float = 0.0
     bytes: int = 0  # download: its size
@@ -453,17 +455,19 @@ def make_plan(
                     option=option,
                 )
             )
-    gguf_tested = [i.candidate for i in chosen if i.candidate.engine == "llamacpp"]
-    on_server = [c for c in candidates if c.local and c.engine == "llamacpp"]
-    if len(gguf_tested) > 1 or any(c not in gguf_tested for c in on_server):
-        names = [f"{c.quant} (downloaded)" for c in gguf_tested if not c.local]
-        names += [f"{c.quant} (on the server before)" for c in on_server]
-        steps.append(
-            Step(
-                "delete",
-                "Delete the quants that do not win: one of " + ", ".join(names) + " stays.",
+    if steps:
+        gguf_tested = [i.candidate for i in chosen if i.candidate.engine == "llamacpp"]
+        on_server = [c for c in candidates if c.local and c.engine == "llamacpp"]
+        text = "Start the best option."
+        if len(gguf_tested) > 1 or any(c not in gguf_tested for c in on_server):
+            names = [f"{c.quant} (downloaded)" for c in gguf_tested if not c.local]
+            names += [f"{c.quant} (on the server before)" for c in on_server]
+            text = (
+                "Delete the quants that do not win: one of "
+                + ", ".join(names)
+                + " stays. Then start the best option."
             )
-        )
+        steps.append(Step("finish", text, FINISH_SECONDS))
     if steps:
         notes.append("The AI model is not available to users while autotune runs.")
     return Plan(task_type, sessions, repo, revision, tuple(steps), tuple(skipped), tuple(notes))
