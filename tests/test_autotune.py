@@ -1,0 +1,294 @@
+# SPDX-FileCopyrightText: 2026 Tsolo.io
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""The autotune plan (#122, ADR 0053)."""
+
+import pytest
+
+from orbitalwindow import autotune, fit
+from orbitalwindow.autotune import Candidate, Facts
+from orbitalwindow.users import ValidationError
+
+GIB = fit.GIB
+# Like Qwen3.6-35B-A3B: 10 full-attention layers, 2 KV heads of 256: 20 KiB a token.
+SHAPE = fit.Shape(layers=10, kv_heads=2, head_dim=256, kv_bytes=2, max_context=262_144)
+QUANTS = {  # GB of a 35B MoE model
+    "Q2_K": 13,
+    "Q3_K_M": 16,
+    "Q4_K_M": 21,
+    "Q6_K": 27,
+    "Q8_0": 35,
+    "BF16": 65,
+}
+R9700 = fit.Gpu("Radeon AI PRO R9700", 32 * GIB, 30 * GIB)
+
+
+def candidates(local: str = "") -> list[Candidate]:
+    """Return the GGUF quants of the model, as the Hub lists them."""
+    return [
+        Candidate(quant, f"m-{quant}.gguf", size * GIB, local=quant == local)
+        for quant, size in QUANTS.items()
+    ]
+
+
+def estimate(sessions: int):
+    """Return an estimator like the service's: llama.cpp, experts are 90 % of the weights."""
+
+    def run(candidate: Candidate, tokens: int) -> fit.Estimate:
+        if candidate.engine == "vllm":
+            return fit.estimate(candidate.bytes, None, tokens, SHAPE, seqs=sessions)
+        return fit.estimate(
+            candidate.bytes,
+            None,
+            tokens,
+            SHAPE,
+            "llamacpp",
+            experts=candidate.bytes * 0.9,
+            contexts=sessions,
+        )
+
+    return run
+
+
+def facts(**changes) -> Facts:
+    """Return the facts of an AMD server like the office one."""
+    values = {
+        "vendor": "amd",
+        "gpu": R9700,
+        "host_free": 40 * GIB,
+        "disk_free": 500 * GIB,
+        "download_speed": 100e6,
+        "humaneval_seconds": 600.0,
+    }
+    return Facts(**(values | changes))
+
+
+def plan(sessions: int = 2, local: str = "", **changes) -> autotune.Plan:
+    """Plan coding on the model."""
+    return autotune.make_plan(
+        "coding",
+        sessions,
+        "u/M-GGUF",
+        "abc",
+        candidates(local),
+        facts(**changes),
+        estimate(sessions),
+    )
+
+
+def test_quant_bits():
+    assert autotune.quant_bits("Q4_K_M") == 4
+    assert autotune.quant_bits("IQ3_XXS") == 3
+    assert autotune.quant_bits("q8_0") == 8
+    assert autotune.quant_bits("BF16") == 16
+    assert autotune.quant_bits("UD-Q4_K_XL") is None
+
+
+def test_rough_estimates():
+    """Downloads in whole GB rounded up, times rounded up to 10 minutes (Martin, #122)."""
+    assert autotune.gb_text(3.2 * GIB) == "4 GB"
+    assert autotune.gb_text(4 * GIB) == "4 GB"
+    assert autotune.gb_text(10) == "1 GB"
+    assert autotune.time_text(30) == ">10 min"
+    assert autotune.time_text(600) == ">10 min"
+    assert autotune.time_text(601) == ">20 min"
+
+
+def test_amd_plan_two_quants_two_backends():
+    """The quality quant (largest on the GPU) and the speed quant (smallest of 4 bits), each with
+    ROCm and Vulkan; then the losers are deleted."""
+    result = plan()
+    kinds = [
+        (step.kind, step.quant, step.option.backend if step.option else "") for step in result.steps
+    ]
+    assert kinds == [
+        ("download", "Q4_K_M", ""),
+        ("run", "Q4_K_M", "rocm"),
+        ("run", "Q4_K_M", "vulkan"),
+        ("download", "Q6_K", ""),
+        ("run", "Q6_K", "rocm"),
+        ("run", "Q6_K", "vulkan"),
+        ("finish", "", ""),
+    ]
+    q4, q6 = result.steps[1].option, result.steps[4].option
+    assert q4.tokens == 131_072  # the target: it fits
+    assert 65_536 <= q6.tokens < 131_072  # less room next to the larger weights
+    assert q6.tokens % 1024 == 0 and q4.host_bytes == q6.host_bytes == 0
+    assert q4.sessions == 2
+    # Below 4 bits is not a choice; Q8_0 fits only with host memory, BF16 not at all.
+    assert not any("Q2_K" in text or "Q3_K_M" in text for text in result.skipped)
+    assert any(text.startswith("BF16:") for text in result.skipped)
+    assert "Not tested, they need experts in host memory (slower): Q8_0." in result.skipped
+    assert result.download_bytes == (21 + 27) * GIB
+    assert result.steps[0].text == "Download u/M-GGUF Q4_K_M: 21 GB download, >10 min"
+    assert result.steps[1].text.startswith(
+        "Run llama.cpp ROCm, Q4_K_M, 131,072 tokens per session, 2 sessions: run >"
+    )
+    assert result.summary.startswith("4 runs, 48 GB download, >")
+    assert result.notes == ("The AI model is not available to users while autotune runs.",)
+    assert "Q4_K_M (downloaded)" in result.steps[-1].text
+
+
+def test_quant_on_the_server_needs_no_download():
+    """A quant that is already on the server takes the place of the speed quant, runs first,
+    and the plan says that it is deleted when another quant wins."""
+    result = plan(local="Q4_K_M")
+    assert [step.kind for step in result.steps][:3] == ["run", "run", "download"]
+    assert result.download_bytes == 27 * GIB
+    assert "Q4_K_M (on the server before)" in result.steps[-1].text
+
+
+def test_a_local_quant_that_is_not_tested_is_deleted_too():
+    """A folder keeps one GGUF file: a quant on the server that is not tested goes too."""
+    result = plan(local="Q3_K_M")
+    assert "Q3_K_M (on the server before)" in result.steps[-1].text
+
+
+def test_more_sessions_fewer_tokens():
+    """Each session has its own cache: with more sessions, a large quant no longer fits."""
+    four = plan(sessions=4)
+    assert {step.quant for step in four.steps if step.kind == "run"} == {"Q4_K_M"}
+    assert "Not tested, they need experts in host memory (slower): Q6_K, Q8_0." in four.skipped
+    # 10 sessions: nothing fits on the GPU. Only the smallest quant, with experts in host memory.
+    ten = plan(sessions=10)
+    runs = [step.option for step in ten.steps if step.kind == "run"]
+    assert {option.quant for option in runs} == {"Q4_K_M"}
+    assert all(option.host_bytes > 0 for option in runs)
+
+
+def test_nvidia_and_intel_backends():
+    """NVIDIA tries llama.cpp CUDA and vLLM (safetensors); Intel only llama.cpp SYCL."""
+    with_weights = [*candidates(), Candidate(autotune.SAFETENSORS, "", 20 * GIB)]
+    nvidia = autotune.make_plan(
+        "coding", 2, "m", "abc", with_weights, facts(vendor="nvidia"), estimate(2)
+    )
+    engines = {(s.option.engine, s.option.backend) for s in nvidia.steps if s.option}
+    assert engines == {("llamacpp", "cuda"), ("vllm", "")}
+    intel = autotune.make_plan(
+        "coding", 2, "m", "abc", with_weights, facts(vendor="intel"), estimate(2)
+    )
+    engines = {(s.option.engine, s.option.backend) for s in intel.steps if s.option}
+    assert engines == {("llamacpp", "intel")}
+
+
+def test_disk_too_small_drops_the_largest_download():
+    result = plan(disk_free=25 * GIB)
+    assert {step.quant for step in result.steps if step.kind == "run"} == {"Q4_K_M"}
+    assert any("does not fit on the disk" in text for text in result.skipped)
+    assert result.steps[-1].text == "Start the best option."  # one quant: nothing to delete
+
+
+def test_nothing_fits():
+    small = fit.Gpu("small", 8 * GIB, 8 * GIB)
+    result = plan(gpu=small, host_free=4 * GIB)
+    assert result.steps == () and result.notes == ()
+    assert all(
+        "tokens per session" in text or "host memory" in text or "does not fit" in text
+        for text in result.skipped
+    )
+
+
+def test_unknown_task_type():
+    with pytest.raises(KeyError):
+        autotune.make_plan("poetry", 2, "m", "abc", [], facts(), estimate(2))
+
+
+@pytest.fixture
+def amd_server(service, monkeypatch):
+    """The service on an AMD server with a 32 GB GPU, and Qwen3-8B-GGUF on the Hub (Q4, Q8)."""
+    from test_ai_models import gguf_info
+
+    from orbitalwindow.metrics import GpuStat
+
+    service.settings.models_dir.mkdir(parents=True)
+    service.db.set_setting("gpu_vendor", "amd")
+    monkeypatch.setattr(service.gpus, "stats", lambda: [GpuStat(0, "R9700", 0, 0, 32 * GIB)])
+    monkeypatch.setattr(service, "host_free", lambda: 40 * GIB)
+    monkeypatch.setattr(service.hub, "inspect", lambda repo, rev, token: gguf_info(repo))
+    monkeypatch.setattr(service.hub, "gguf_shape", lambda *args: SHAPE)
+    monkeypatch.setattr(service.hub, "gguf_layout", lambda *args: None)
+    return service
+
+
+def test_plan_is_saved_and_shown(amd_server):
+    """The plan is saved with its steps; nothing runs before an admin approves it."""
+    run_id = amd_server.plan_autotune("boss", "coding", 2.0, "Qwen/Qwen3-8B-GGUF")
+    run = amd_server.get_autotune(run_id)
+    assert (run["status"], run["task_label"], run["sessions"]) == ("planned", "Coding agent", 2)
+    assert run["revision"] == "def456"
+    kinds = [(step["kind"], step["quant"], step["backend"]) for step in run["steps"]]
+    assert kinds == [
+        ("download", "Q4_K_M", ""),
+        ("run", "Q4_K_M", "rocm"),
+        ("run", "Q4_K_M", "vulkan"),
+        ("download", "Q8_0", ""),
+        ("run", "Q8_0", "rocm"),
+        ("run", "Q8_0", "vulkan"),
+        ("finish", "", ""),
+    ]
+    first_run = run["steps"][1]
+    assert first_run["image"].endswith(":server-rocm-v1.2.0")
+    assert run["steps"][2]["image"].endswith(":server-vulkan-v1.2.0")
+    assert (first_run["tokens"], first_run["sessions"]) == (131_072, 2)
+    assert first_run["status"] == "planned"
+    assert run["summary"].startswith("4 runs, 13 GB download, >")
+    assert run["runs"] == 4
+    audit = amd_server.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
+    assert audit["action"] == "ai.autotune.plan"
+
+
+def test_approve_and_cancel(amd_server):
+    """Only a plan can be approved; one run waits or runs at a time; a cancelled plan stays."""
+    run_id = amd_server.plan_autotune("boss", "coding", 2, "Qwen/Qwen3-8B-GGUF")
+    amd_server.approve_autotune("boss", run_id)
+    run = amd_server.get_autotune(run_id)
+    assert (run["status"], run["approved_by"]) == ("queued", "boss")
+    with pytest.raises(ValidationError, match="Only a plan"):
+        amd_server.approve_autotune("boss", run_id)
+    with pytest.raises(ValidationError, match=f"Autotune run {run_id} is waiting or running"):
+        amd_server.plan_autotune("boss", "coding", 2, "Qwen/Qwen3-8B-GGUF")
+    amd_server.cancel_autotune("boss", run_id)
+    run = amd_server.get_autotune(run_id)
+    assert run["status"] == "cancelled" and run["finished_at"] is not None
+    assert {step["status"] for step in run["steps"]} == {"cancelled"}
+    with pytest.raises(ValidationError, match="Only a plan, or a run"):
+        amd_server.cancel_autotune("boss", run_id)
+    # A running run stops through the runner: it is marked, not finished here.
+    second = amd_server.plan_autotune("boss", "coding", 2, "Qwen/Qwen3-8B-GGUF")
+    amd_server.db.execute("UPDATE autotune_runs SET status = 'running' WHERE id = ?", [second])
+    amd_server.cancel_autotune("boss", second)
+    assert amd_server.get_autotune(second)["status"] == "cancelling"
+
+
+def test_a_plan_without_options_cannot_be_approved(amd_server, monkeypatch):
+    from orbitalwindow.metrics import GpuStat
+
+    monkeypatch.setattr(amd_server.gpus, "stats", lambda: [GpuStat(0, "small", 0, 0, 4 * GIB)])
+    monkeypatch.setattr(amd_server, "host_free", lambda: 1 * GIB)
+    run_id = amd_server.plan_autotune("boss", "coding", 2, "Qwen/Qwen3-8B-GGUF")
+    run = amd_server.get_autotune(run_id)
+    assert run["steps"] == [] and len(run["skipped"]) == 2
+    with pytest.raises(ValidationError, match="no options to test"):
+        amd_server.approve_autotune("boss", run_id)
+
+
+def test_plan_refuses_bad_input(amd_server):
+    with pytest.raises(ValidationError, match="Unknown task type"):
+        amd_server.plan_autotune("boss", "poetry", 2, "Qwen/Qwen3-8B-GGUF")
+    with pytest.raises(ValidationError, match="Sessions at the same time"):
+        amd_server.plan_autotune("boss", "coding", 50, "Qwen/Qwen3-8B-GGUF")
+
+
+def test_facts_use_this_servers_past_downloads(amd_server):
+    """The download time comes from this server's recent downloads; a default without any."""
+    assert amd_server.autotune_facts().download_speed == autotune.DOWNLOAD_BYTES_PER_SECOND
+    amd_server.db.execute(
+        "INSERT INTO model_downloads (repo, revision, status, bytes_total, bytes_done, "
+        "requested_by, started_at, finished_at) VALUES ('a/b', 'x', 'done', ?, ?, 'boss', "
+        "now() - interval '100 seconds', now())",
+        [20 * 10**9, 20 * 10**9],
+    )
+    facts = amd_server.autotune_facts()
+    assert facts.download_speed == pytest.approx(200e6)
+    assert (facts.vendor, facts.gpu.total, facts.host_free) == ("amd", 32 * GIB, 40 * GIB)
