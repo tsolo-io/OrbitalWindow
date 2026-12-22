@@ -117,6 +117,7 @@ def mount_ui(app: FastAPI, settings: Settings) -> None:
         admin_users,
         ai,
         ai_usage,
+        autotune,
         benchmarks,
         dashboard,
         environment,

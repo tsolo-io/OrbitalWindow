@@ -169,6 +169,12 @@ def ai_page(request: Request) -> RedirectResponse | None:
             with ui.row().classes("items-center gap-2"):
                 ui.icon("insights").classes("text-grey-8")
                 ui.link("AI usage: requests and tokens per user, model and day", "/ai/usage")
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("tune").classes("text-grey-8")
+                ui.link(
+                    "Autotune: find the best engine, backend and quant for a task type",
+                    "/ai/autotune",
+                )
             ui.label("AI models").classes("text-h5")
             ui.label(
                 "Models are downloaded from Hugging Face into a shared folder on the server. "

@@ -10,6 +10,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
+from ..autotune import BACKEND_LABELS
 from ..benchmarks import task_results
 from .common import authenticate, frame, guarded, local_time, service
 
@@ -71,6 +72,13 @@ def settings_text(row: dict[str, Any]) -> str:
     """
     if row["gpu_index"] is None:
         return "–"
+    if row.get("autotune_run"):  # autotune knows the whole option (#122)
+        backend = row["autotune_backend"] if row["autotune_engine"] == "llamacpp" else ""
+        return (
+            f"{BACKEND_LABELS.get(backend, backend)} · {row['autotune_quant']} · "
+            f"{row['context']:,} tokens per session · {row['autotune_sessions']} sessions · "
+            f"autotune run {row['autotune_run']}"
+        )
     share = f" · {row['gpu_share']:.0%}" if row["gpu_share"] else ""
     return f"GPU {row['gpu_index']} · {row['context']:,} tokens{share}"
 

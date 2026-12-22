@@ -240,12 +240,13 @@ def summary_text(runs: int, download_bytes: float, seconds: float) -> str:
         seconds: The estimated time of all steps.
 
     Returns:
-        For example ``4 runs, 48 GB download, >90 min``.
+        For example ``4 runs, 48 GB download, >90 min``; without runs ``27 GB download, >10 min``.
     """
-    text = f"{runs} run" + ("s" if runs != 1 else "")
+    parts = [f"{runs} run" + ("s" if runs != 1 else "")] if runs else []
     if download_bytes:
-        text += f", {gb_text(download_bytes)} download"
-    return f"{text}, {time_text(seconds)}"
+        parts.append(f"{gb_text(download_bytes)} download")
+    parts.append(time_text(seconds))
+    return ", ".join(parts)
 
 
 Estimator = Callable[[Candidate, int], fit.Estimate]

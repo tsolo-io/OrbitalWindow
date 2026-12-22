@@ -112,3 +112,101 @@ def test_apply_makes_the_best_the_ai_settings(service, two_quants):
     image, kwargs = service.ai._client.runs[-1]
     assert image.endswith(":server-rocm-v1.2.0")
     assert kwargs["command"][1].endswith("Qwen3-8B-Q4_K_M.gguf")
+
+
+def finished_run(service, model_file: str = "Qwen3-8B-Q8_0.gguf") -> tuple[int, int]:
+    """A finished run with one passed run step that has a HumanEval+ benchmark."""
+    run_id = service.db.scalar(
+        "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, created_by) "
+        "VALUES ('Qwen/Qwen3-8B-GGUF', 'def456', 'coding', 2, 'done', 'boss') RETURNING id"
+    )
+    bench_id = service.db.scalar(
+        "INSERT INTO benchmarks (repo, suite, status, total, started_by, gpu_index, context, "
+        "gpu_share, plus_score) VALUES ('Qwen/Qwen3-8B-GGUF', 'humaneval', 'done', 164, "
+        "'autotune', 0, 16384, 0, 0.88) RETURNING id"
+    )
+    step_id = service.db.scalar(
+        "INSERT INTO autotune_steps (run_id, position, kind, status, text, quant, model_file, "
+        "engine, backend, tokens, sessions, errors, session_tokens_per_second, plus_score, "
+        "benchmark_id) VALUES (?, 0, 'run', 'done', 'Run …', 'Q8_0', ?, 'llamacpp', 'vulkan', "
+        "16384, 2, 0, 50.0, 0.88, ?) RETURNING id",
+        [run_id, model_file, bench_id],
+    )
+    service.db.execute("UPDATE autotune_runs SET best_step = ? WHERE id = ?", [step_id, run_id])
+    return run_id, step_id
+
+
+def test_use_settings_of_a_quant_on_the_server(service, two_quants):
+    """No download: the plan copies the tested step and finishes by starting it."""
+    _, step_id = finished_run(service)
+    run_id = service.plan_use_settings("boss", step_id)
+    plan = service.get_autotune(run_id)
+    assert [(s["kind"], s["status"]) for s in plan["steps"]] == [
+        ("run", "done"),
+        ("finish", "planned"),
+    ]
+    assert plan["steps"][1]["text"] == "Delete Q4_K_M. Then start these settings."
+    assert plan["steps"][0]["plus_score"] == 0.88 and plan["steps"][0]["backend"] == "vulkan"
+    assert plan["summary"] == ">10 min" and plan["status"] == "planned"
+    service.approve_autotune("boss", run_id)  # a plan with a run step can be approved
+
+
+def test_use_settings_of_a_deleted_quant_downloads_it(service, two_quants, monkeypatch):
+    """A quant that was deleted is downloaded again first; the plan says its size."""
+    from test_ai_models import gguf_info
+
+    monkeypatch.setattr(service.hub, "inspect", lambda repo, rev, token: gguf_info(repo))
+    (two_quants / "Qwen3-8B-Q8_0.gguf").unlink()
+    _, step_id = finished_run(service)
+    plan = service.get_autotune(service.plan_use_settings("boss", step_id))
+    assert [s["kind"] for s in plan["steps"]] == ["download", "run", "finish"]
+    assert plan["steps"][0]["text"].startswith("Download Qwen/Qwen3-8B-GGUF Q8_0: 9 GB download")
+    assert plan["steps"][0]["model_file"] == "Qwen3-8B-Q8_0.gguf"
+    assert plan["summary"].startswith("9 GB download, >")
+
+
+def test_use_settings_needs_a_passed_option(service, two_quants):
+    _, step_id = finished_run(service)
+    service.db.execute("UPDATE autotune_steps SET status = 'rejected' WHERE id = ?", [step_id])
+    with pytest.raises(ValidationError, match="passed its tests"):
+        service.plan_use_settings("boss", step_id)
+
+
+def test_autotune_results_on_the_pages(service, two_quants):
+    """The benchmarks page names autotune's option; the run's tables show steps and results."""
+    from orbitalwindow.ui.autotune import option_text, result_rows, step_rows
+    from orbitalwindow.ui.benchmarks import settings_text
+
+    run_id, step_id = finished_run(service)
+    row = next(r for r in service.list_benchmarks() if r["autotune_run"] == run_id)
+    assert settings_text(row) == (
+        f"llama.cpp Vulkan · Q8_0 · 16,384 tokens per session · 2 sessions · autotune run {run_id}"
+    )
+    plan = service.get_autotune(run_id)
+    assert option_text(plan["steps"][0]) == (
+        "llama.cpp Vulkan, Q8_0, 16,384 tokens per session, 2 sessions"
+    )
+    results = result_rows(plan)
+    assert results[0]["best"] == "★" and results[0]["plus"] == "88.0 %"
+    assert results[0]["session"] == "50.0" and results[0]["can_use"]
+    service.db.execute(
+        "UPDATE autotune_steps SET status = 'running', phase = 'humaneval' WHERE id = ?",
+        [step_id],
+    )
+    assert step_rows(service.get_autotune(run_id))[0]["status"] == "running: HumanEval+"
+
+
+def test_run_summary_says_where_a_run_is(service, two_quants):
+    from orbitalwindow.ui.autotune import run_summary_text
+
+    run_id, _ = finished_run(service)
+    service.db.execute(
+        "UPDATE autotune_runs SET started_at = now() - interval '94 minutes 10 seconds', "
+        "finished_at = now() WHERE id = ?",
+        [run_id],
+    )
+    assert run_summary_text(service.get_autotune(run_id)) == (
+        "Took 95 min. Best: llama.cpp Vulkan, Q8_0, 16,384 tokens per session, 2 sessions."
+    )
+    service.db.execute("UPDATE autotune_runs SET status = 'running' WHERE id = ?", [run_id])
+    assert run_summary_text(service.get_autotune(run_id)).startswith("To do: ")
