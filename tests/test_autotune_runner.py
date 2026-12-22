@@ -77,7 +77,7 @@ class FakeOps:
         self.calls.append(("cancel_benchmark", bench_id))
 
     def keep_quant(self, repo, model_file, downloaded):
-        gone = [f for f in self.files if f != model_file and (model_file or f in downloaded)]
+        gone = [f for f in self.files if f != model_file and f in downloaded]
         self.files = [f for f in self.files if f not in gone]
         self.calls.append(("keep", model_file))
         return gone

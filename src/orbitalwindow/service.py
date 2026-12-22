@@ -1782,13 +1782,13 @@ class Service:
             One candidate for each GGUF quant, and one for the safetensors weights.
         """
         local = next((m for m in self.models.models() if m.repo == info.repo), None)
-        local_gguf = local.gguf if local else None
+        local_names = {model.name for model in local.ggufs} if local else set()
         found = [
             autotune_mod.Candidate(
                 model.quant or model.name,
                 model.name,
                 model.bytes,
-                local=local_gguf is not None and local_gguf.name == model.name,
+                local=model.name in local_names,
             )
             for model in info.gguf
         ]
@@ -2056,7 +2056,7 @@ class Service:
         """Plan to use the settings of a tested option again: "Use these settings".
 
         The plan is a small autotune run: download the quant when it is no longer on the server,
-        then the finish step deletes the other quant and starts these settings. The tested step is
+        then the finish step starts these settings. The tested step is
         copied with its results, so the finish step chooses it. The admin approves it as any plan.
 
         Args:
@@ -2100,12 +2100,13 @@ class Service:
             )
             steps.append({"kind": "download", "text": text, "seconds": seconds, "bytes": size})
         steps.append({"kind": "run", "status": "done", "text": step["text"]})
-        others = [q.quant or q.name for q in (local.ggufs if local else [])]
-        others = [q for q in others if q != step["quant"]]
-        finish = "Start these settings."
-        if others and step["engine"] == "llamacpp":
-            finish = f"Delete {', '.join(others)}. Then start these settings."
-        steps.append({"kind": "finish", "text": finish, "seconds": autotune_mod.FINISH_SECONDS})
+        steps.append(
+            {
+                "kind": "finish",
+                "text": "Start these settings.",
+                "seconds": autotune_mod.FINISH_SECONDS,
+            }
+        )
         copied = (
             "quant, model_file, engine, backend, image, tokens, sessions, host_bytes, errors, "
             "first_word_seconds, session_tokens_per_second, total_tokens_per_second, gpu_bytes, "

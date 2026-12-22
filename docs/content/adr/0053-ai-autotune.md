@@ -42,10 +42,12 @@ for a task type and keeps the results, so that an admin can go back to tested se
 - **The best option**, from Martin on #122: the hard limits first (no errors, the minimum tokens
   per session fit, HumanEval+ not more than 1 point below the best option), then the most
   tokens/s for each session at the given sessions.
-- **Quants that do not win are deleted** when the run ends. A model folder holds one GGUF file
-  outside a run; during a run it can hold two (the best so far and the one under test). A quant
-  that was on the server before is deleted only when another quant wins, and the plan says so
-  before the admin approves.
+- **Quants that do not win are deleted**, but only the quants that the run downloaded. A quant
+  that was on the server before the run always stays, tested or not: the first real run (run 1,
+  Qwen4-35B-A3B) planned to delete a 48 GB Q6_K that it did not test, which is not what #122 asked.
+  A folder can then hold more than one quant. The file `.ow-quant` in the folder names the quant
+  that autotune chose, and `LocalModel.gguf` gives that one, so a start from the AI page loads it.
+  Without the file (or when its quant is gone), it gives the smallest quant, as before.
 - **Storage:** `autotune_runs` (one row for each plan) and `autotune_steps` (one row for each step,
   with the settings and results of a run step). The HumanEval+ result of a run step is a normal
   benchmark row, so it shows on the benchmarks page.
