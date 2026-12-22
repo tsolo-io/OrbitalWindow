@@ -34,7 +34,7 @@ from .users import ValidationError
 
 log = logging.getLogger(__name__)
 
-BENCH_IMAGE = "ow-bench:1"  # bump the tag when the Dockerfile or runner.py change
+BENCH_IMAGE = "ow-bench:2"  # bump the tag when the Dockerfile, runner.py or load.py change
 BENCH_DOCKERFILE = """FROM python:3.11-slim
 ENV XDG_CACHE_HOME=/opt/cache PIP_NO_CACHE_DIR=1
 RUN pip install "evalplus==0.3.1"
@@ -42,6 +42,7 @@ RUN pip install "evalplus==0.3.1"
 RUN python -c "from evalplus.data import get_human_eval_plus, get_mbpp_plus; \\
 get_human_eval_plus(); get_mbpp_plus()" && chmod -R a+rwX /opt/cache
 COPY runner.py /opt/bench/runner.py
+COPY load.py /opt/bench/load.py
 LABEL ow.managed="true" ow.role="bench-image"
 """
 GENERATE = "ow-bench-generate"
@@ -326,7 +327,7 @@ class Benchmarker:
         """
         folder = self.folder(row["id"])
         folder.mkdir(parents=True, exist_ok=True)
-        self._ensure_image()
+        self.ensure_image()
         base_url = f"http://{aisession.CONTAINER}:{aisession.PORT}/v1"
         self._client.containers.run(
             BENCH_IMAGE,
@@ -477,8 +478,8 @@ class Benchmarker:
         self._finish(bench_id, "failed")
         log.warning("benchmark %s failed: %s", bench_id, error[:200])
 
-    def _ensure_image(self) -> None:
-        """Build the benchmark image unless it exists (Dockerfile and runner.py as context)."""
+    def ensure_image(self) -> None:
+        """Build the benchmark image unless it exists (Dockerfile, runner.py and load.py)."""
         if self._image_ready:
             return
         try:
@@ -486,8 +487,12 @@ class Benchmarker:
         except docker.errors.ImageNotFound:
             log.info("building %s", BENCH_IMAGE)
             context = io.BytesIO()
-            runner = resources.files(__package__).joinpath("bench/runner.py").read_bytes()
-            files = {"Dockerfile": BENCH_DOCKERFILE.encode(), "runner.py": runner}
+            bench = resources.files(__package__).joinpath("bench")
+            files = {
+                "Dockerfile": BENCH_DOCKERFILE.encode(),
+                "runner.py": bench.joinpath("runner.py").read_bytes(),
+                "load.py": bench.joinpath("load.py").read_bytes(),  # autotune's tests (#122)
+            }
             with tarfile.open(fileobj=context, mode="w") as tar:
                 for name, data in files.items():
                     info = tarfile.TarInfo(name)

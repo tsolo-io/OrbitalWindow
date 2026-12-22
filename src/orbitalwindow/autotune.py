@@ -19,6 +19,7 @@ import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from . import fit
 
@@ -471,3 +472,37 @@ def make_plan(
     if steps:
         notes.append("The AI model is not available to users while autotune runs.")
     return Plan(task_type, sessions, repo, revision, tuple(steps), tuple(skipped), tuple(notes))
+
+
+QUALITY_MARGIN = 0.01  # HumanEval+ is a share: 1 point
+
+
+def choose_best(steps: list[dict[str, Any]], task: TaskType) -> dict[str, Any] | None:
+    """Choose the best run step (Martin, on #122).
+
+    First the hard limits: the step finished, no request failed, the task type's minimum tokens per
+    session, and HumanEval+ not more than ``QUALITY_MARGIN`` below the best step. Then the most
+    tokens/s for each session.
+
+    Args:
+        steps: The steps of a run (rows of ``autotune_steps``).
+        task: The task type.
+
+    Returns:
+        The best step, or None when no step passed the hard limits.
+    """
+    passed = [
+        step
+        for step in steps
+        if step["kind"] == "run"
+        and step["status"] == "done"
+        and step["errors"] == 0
+        and (step["tokens"] or 0) >= task.min_tokens
+        and step["plus_score"] is not None
+        and step["session_tokens_per_second"]
+    ]
+    if not passed:
+        return None
+    top = max(step["plus_score"] for step in passed)
+    near = [step for step in passed if step["plus_score"] >= top - QUALITY_MARGIN - 1e-9]
+    return max(near, key=lambda step: step["session_tokens_per_second"])

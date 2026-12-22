@@ -40,6 +40,7 @@ from .aisession import (
     MIN_USERS,
     XE_HPG_KV_BYTES,
     AiSessions,
+    SessionChoice,
     SessionRequest,
     SessionState,
     is_xe_hpg,
@@ -49,6 +50,8 @@ from .aisession import (
 )
 from .auth import LoginRateLimiter, Sessions, generate_password, load_or_create_secret
 from .auth import authenticate as auth_authenticate
+from .autotune_ops import AutotuneOps
+from .autotune_runner import Autotuner
 from .backups import Backups
 from .benchmarks import ACTIVE as BENCH_ACTIVE
 from .benchmarks import CONTEXT as BENCH_CONTEXT
@@ -170,6 +173,7 @@ class Service:
             api_key=self.ai_api_key,
         )
         self.downloads = Downloader(client, self.db, self.models, os.getuid(), self.hf_token)
+        self.autotune = Autotuner(self.db, AutotuneOps(self, client))
         self.backups = Backups(client, settings, self.db)
         self._reconcile_stop = threading.Event()
 
@@ -202,6 +206,7 @@ class Service:
         self.builder.start()
         self.downloads.start()
         self.benchmarks.start()
+        self.autotune.start()
         self.backups.start()
         # The gateway image may need pulling: don't hold up the start.
         threading.Thread(target=self.sync_gateway, name="ow-gateway", daemon=True).start()
@@ -248,6 +253,7 @@ class Service:
         self.builder.stop()
         self.downloads.stop()
         self.benchmarks.stop()
+        self.autotune.stop()
         self.backups.stop()
 
     def _reconcile_loop(self) -> None:
@@ -886,6 +892,7 @@ class Service:
             ValidationError: When the id is not valid or the model is being downloaded.
         """
         repo = models_mod.validate_repo(repo)
+        self._refuse_during_autotune()
         if self.downloads.busy(repo):
             raise ValidationError(f"{repo} is being downloaded. Cancel the download first.")
         state = self.ai.state()
@@ -981,19 +988,27 @@ class Service:
         return self.ai_engine() == "llamacpp" or not model.has_safetensors
 
     def _estimate(
-        self, model: LocalModel, context: int = fit_mod.DEFAULT_CONTEXT
+        self,
+        model: LocalModel,
+        context: int = fit_mod.DEFAULT_CONTEXT,
+        choice: SessionChoice | None = None,
     ) -> fit_mod.Estimate:
         """Estimate the GPU memory for serving a downloaded model with the current engine.
 
         Args:
             model: The downloaded model.
             context: Context length to plan for.
+            choice: Engine, GGUF file and sessions instead of the AI settings (autotune).
 
         Returns:
             The estimate.
         """
-        found = model.gguf if self._uses_gguf(model) else None
-        users = self.ai_users()
+        if choice is not None:
+            found = model.gguf_named(choice.model_file) if choice.engine == "llamacpp" else None
+            users = choice.users
+        else:
+            found = model.gguf if self._uses_gguf(model) else None
+            users = self.ai_users()
         if found is not None:
             shape = gguf_mod.shape_of_file(str(model.path / found.name), users)
             layout = gguf_mod.layout_of_files([str(model.path / name) for name in found.files])
@@ -1274,8 +1289,11 @@ class Service:
             raise ValidationError("Choose coder, tokens, none or automatic.")
         self.db.audit(actor, "ai.fim", repo, state)
 
-    def _ai_gpus(self) -> list[GpuStat]:
+    def _ai_gpus(self, engine: str = "") -> list[GpuStat]:
         """Return the GPUs an AI session can use.
+
+        Args:
+            engine: The engine; empty for the AI engine setting.
 
         Returns:
             The GPUs, at least one.
@@ -1284,7 +1302,7 @@ class Service:
             ValidationError: On a host whose GPU the engine doesn't support, or without GPU
                 numbers.
         """
-        engine = self.ai_engine()
+        engine = engine or self.ai_engine()
         if self.desktops.gpu_vendor().value not in ENGINE_VENDORS[engine]:
             raise ValidationError(
                 "The AI session with vLLM needs an NVIDIA or Intel GPU; llama.cpp also runs on AMD."
@@ -1297,7 +1315,13 @@ class Service:
         return gpus
 
     def start_ai_session(
-        self, actor: str, repo: str, gpu_index: Any, context: Any, gpu_share: Any
+        self,
+        actor: str,
+        repo: str,
+        gpu_index: Any,
+        context: Any,
+        gpu_share: Any,
+        choice: SessionChoice | None = None,
     ) -> int:
         """Start the AI session with a downloaded model.
 
@@ -1308,17 +1332,22 @@ class Service:
             context: Context length in tokens.
             gpu_share: Share of the GPU's memory vLLM may use (0.1–0.95); llama.cpp ignores it
                 (its memory follows the context).
+            choice: Engine, backend, GGUF file and sessions instead of the AI settings. Only
+                autotune gives it; without it, a start is refused while autotune runs.
 
         Returns:
             The session id.
 
         Raises:
             ValidationError: For a model that isn't downloaded or doesn't suit the engine, an
-                unknown GPU, values out of range, or when a session is already running.
+                unknown GPU, values out of range, when a session is already running, or while
+                autotune runs.
         """
+        if choice is None:
+            self._refuse_during_autotune()
         model = self._local_model(repo)
-        engine = self.ai_engine()
-        found = model.gguf
+        engine = choice.engine if choice else self.ai_engine()
+        found = model.gguf_named(choice.model_file) if choice and choice.model_file else model.gguf
         if engine == "llamacpp" and found is None:
             raise ValidationError(
                 f"{model.repo} has no GGUF file, which llama.cpp needs. Download a GGUF version "
@@ -1329,11 +1358,11 @@ class Service:
                 f"{model.repo} is a GGUF model. Choose llama.cpp as the AI engine (Settings) to "
                 "run it."
             )
-        gpus = self._ai_gpus()
+        gpus = self._ai_gpus(engine)
         index = _int_in(gpu_index, 0, max(g.index for g in gpus), "GPU")
         if index not in {g.index for g in gpus}:
             raise ValidationError("Unknown GPU.")
-        shape = self._estimate(model).shape
+        shape = self._estimate(model, choice=choice).shape
         top = shape.max_context if shape and shape.max_context else 1_048_576
         tokens = _int_in(context, MIN_CONTEXT, top, "Context length")
         gpu = next(g for g in gpus if g.index == index)
@@ -1353,7 +1382,8 @@ class Service:
             if not 0.1 <= share <= 0.95:
                 raise ValidationError("The GPU share must be between 10 % and 95 %.")
         backend, render_node = "", ""
-        if engine == "llamacpp" and vendor == "amd" and self.amd_backend() == "vulkan":
+        amd_backend = choice.backend if choice else self.amd_backend()
+        if engine == "llamacpp" and vendor == "amd" and amd_backend == "vulkan":
             backend, render_node = "vulkan", self.gpus.amd_render_node(index) or ""
             if not render_node:
                 raise ValidationError(
@@ -1373,10 +1403,10 @@ class Service:
             xe_hpg,
             engine,
             found.name if found and engine == "llamacpp" else "",
-            self._moe_cache(model, tokens, gpu.mem_total) if engine == "llamacpp" else 0,
+            self._moe_cache(model, tokens, gpu.mem_total, choice) if engine == "llamacpp" else 0,
             backend,
             render_node,
-            self.ai_users(),
+            choice.users if choice else self.ai_users(),
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -1389,7 +1419,13 @@ class Service:
         )
         return session_id
 
-    def _moe_cache(self, model: LocalModel, context: int, gpu_bytes: float) -> int:
+    def _moe_cache(
+        self,
+        model: LocalModel,
+        context: int,
+        gpu_bytes: float,
+        choice: SessionChoice | None = None,
+    ) -> int:
         """Return the GPU cache for the experts that stay in host memory, in MiB.
 
         With experts in host memory, a cache of the most used ones on the GPU doubled the speed
@@ -1399,11 +1435,12 @@ class Service:
             model: The downloaded model.
             context: The session's context length.
             gpu_bytes: Total memory of the GPU.
+            choice: Engine, GGUF file and sessions instead of the AI settings (autotune).
 
         Returns:
             ``aisession.LLAMACPP_MOE_CACHE_MIB``, or 0 when everything fits on the GPU.
         """
-        _, in_ram = self._estimate(model, context).placement(gpu_bytes)
+        _, in_ram = self._estimate(model, context, choice).placement(gpu_bytes)
         return LLAMACPP_MOE_CACHE_MIB if in_ram else 0
 
     def stop_ai_session(self, actor: str) -> None:
@@ -1411,7 +1448,11 @@ class Service:
 
         Args:
             actor: Name recorded in the audit log.
+
+        Raises:
+            ValidationError: While autotune runs: it stops and starts the model itself.
         """
+        self._refuse_during_autotune()
         repo = self.ai.stop()
         self.sync_chat()
         self.db.audit(actor, "ai.session.stop", repo or "")
@@ -1609,6 +1650,7 @@ class Service:
             ValidationError: For a model that isn't downloaded, an unknown suite, a benchmark that
                 is already waiting, or another running model when ``replace`` is false.
         """
+        self._refuse_during_autotune()
         model = self._local_model(repo)
         state = self.ai.state()
         if state.status in ("starting", "running") and state.repo != model.repo:
@@ -1892,6 +1934,29 @@ class Service:
                 f"Autotune run {active} is waiting or running. Wait for it, or cancel it."
             )
 
+    def autotune_active(self) -> int | None:
+        """Return the autotune run that is running now (or stopping), if any.
+
+        Returns:
+            Its id, or None.
+        """
+        return self.db.scalar(
+            "SELECT id FROM autotune_runs WHERE status IN ('running', 'cancelling') LIMIT 1"
+        )
+
+    def _refuse_during_autotune(self) -> None:
+        """Refuse a change of the AI session or the models while autotune runs.
+
+        Raises:
+            ValidationError: While a run is running.
+        """
+        active = self.autotune_active()
+        if active:
+            raise ValidationError(
+                f"Autotune run {active} is running and uses the AI model. Wait for it, or "
+                "cancel it."
+            )
+
     def approve_autotune(self, actor: str, run_id: int) -> None:
         """Approve a plan: its steps then run, one after the other.
 
@@ -1915,6 +1980,7 @@ class Service:
             [actor, run_id],
         )
         self.db.audit(actor, "ai.autotune.approve", run["repo"], f"run={run_id}")
+        self.autotune.wake()
 
     def cancel_autotune(self, actor: str, run_id: int) -> None:
         """Cancel a plan or a run; a running step stops, finished steps keep their results.
@@ -1942,6 +2008,7 @@ class Service:
                 [run_id],
             )
         self.db.audit(actor, "ai.autotune.cancel", run["repo"], f"run={run_id}")
+        self.autotune.wake()
 
     def get_autotune(self, run_id: int) -> dict[str, Any] | None:
         """Return an autotune run with its steps and the size of its plan.
