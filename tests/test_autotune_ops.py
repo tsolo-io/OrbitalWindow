@@ -121,11 +121,13 @@ def test_apply_makes_the_best_the_ai_settings(service, two_quants):
     assert kwargs["command"][1].endswith("Qwen3-8B-Q4_K_M.gguf")
 
 
-def test_the_chosen_quant_is_what_the_ai_page_loads(service, two_quants):
+def test_the_chosen_quant_is_what_the_ai_page_loads(service, two_quants, monkeypatch):
     """Two quants stay in the folder: the AI page's next start loads autotune's choice, not the
     smallest quant."""
     model = service._local_model("Qwen/Qwen3-8B-GGUF")
     assert model.gguf.name == "Qwen3-8B-Q4_K_M.gguf"  # no choice yet: the smallest
+    # The host's GPU must not matter: CI has no render device (#126 failed there).
+    monkeypatch.setattr(service.gpus, "amd_render_node", lambda index: "/dev/dri/renderD128")
     ops = AutotuneOps(service, service.ai._client)
     ops.apply(run_row(service), step(backend="vulkan", model_file="Qwen3-8B-Q8_0.gguf"))
     assert service._local_model("Qwen/Qwen3-8B-GGUF").gguf.name == "Qwen3-8B-Q8_0.gguf"
