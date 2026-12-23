@@ -279,3 +279,30 @@ def test_amd_render_node_of_a_gpu(tmp_path):
     assert amd.render_node(1) == "/dev/dri/renderD129"  # the graphics in the processor
     assert amd.render_node(5) is None
     assert AmdGpus(tmp_path / "missing").render_node(0) is None
+
+
+def test_amd_power_saving_is_read(tmp_path):
+    """Runtime power management on (``power/control`` is ``auto``) marks the GPU."""
+    amd = fake_sysfs(tmp_path)
+    device = tmp_path / "drm" / "card1" / "device"
+    (device / "power").mkdir()
+    (device / "power" / "control").write_text("auto\n")
+    assert amd.stats()[0].power_saving
+    (device / "power" / "control").write_text("on\n")
+    assert not amd.stats()[0].power_saving
+
+
+def test_power_saving_text():
+    """The pages say which GPUs have power saving on, and that the model can stop."""
+    from orbitalwindow.ui.common import power_saving_text
+
+    on = GpuStat(0, "R9700", 0, 0, 1, power_saving=True)
+    off = GpuStat(1, "R9700", 0, 0, 1)
+    assert power_saving_text([off]) == ""
+    assert power_saving_text([on, off]) == (
+        "Power saving is on for GPU 0. The GPU can disconnect and stop the AI model. "
+        "An administrator can turn power saving off (admin guide: GPU power saving)."
+    )
+    assert power_saving_text([on, GpuStat(2, "R9700", 0, 0, 1, power_saving=True)]).startswith(
+        "Power saving is on for GPUs 0, 2."
+    )
