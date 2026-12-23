@@ -222,12 +222,14 @@ class AutotuneOps:
     # --- the end -----------------------------------------------------------------------------
 
     def keep_quant(self, repo: str, model_file: str, downloaded: list[str]) -> list[str]:
-        """Delete the GGUF quants of a model folder except the winner.
+        """Delete the quants that the run downloaded and that did not win.
+
+        A quant that was on the server before the run always stays (#122).
 
         Args:
             repo: The model.
             model_file: The winning quant's GGUF file; "" when no GGUF quant won.
-            downloaded: The files the run downloaded: the only ones deleted when none won.
+            downloaded: The files the run downloaded.
 
         Returns:
             The deleted quants' files (the first file of each).
@@ -235,7 +237,7 @@ class AutotuneOps:
         model = self._svc._local_model(repo)
         deleted = []
         for quant in model.ggufs:
-            if quant.name == model_file or (not model_file and quant.name not in downloaded):
+            if quant.name == model_file or quant.name not in downloaded:
                 continue
             for name in quant.files:
                 (model.path / name).unlink(missing_ok=True)
@@ -264,4 +266,7 @@ class AutotuneOps:
         svc.update_settings(ACTOR, values)
         svc.db.set_setting("ai_users", str(step["sessions"]))
         svc.db.audit(ACTOR, "ai.users", detail=str(step["sessions"]))
+        if step["engine"] == "llamacpp" and step["model_file"]:
+            # The folder can keep other quants: a start from the AI page loads this one.
+            svc._local_model(run["repo"]).choose_gguf(step["model_file"])
         self.start(run, step)

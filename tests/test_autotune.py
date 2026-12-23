@@ -127,22 +127,28 @@ def test_amd_plan_two_quants_two_backends():
     )
     assert result.summary.startswith("4 runs, 48 GB download, >")
     assert result.notes == ("The AI model is not available to users while autotune runs.",)
-    assert "Q4_K_M (downloaded)" in result.steps[-1].text
+    assert result.steps[-1].text == (
+        "Delete the downloaded quants that do not win (Q4_K_M, Q6_K). Then start the best option."
+    )
 
 
 def test_quant_on_the_server_needs_no_download():
     """A quant that is already on the server takes the place of the speed quant, runs first,
-    and the plan says that it is deleted when another quant wins."""
+    and stays after the run; only the downloaded quant can be deleted."""
     result = plan(local="Q4_K_M")
     assert [step.kind for step in result.steps][:3] == ["run", "run", "download"]
     assert result.download_bytes == 27 * GIB
-    assert "Q4_K_M (on the server before)" in result.steps[-1].text
+    assert result.steps[-1].text == (
+        "Delete the downloaded quants that do not win (Q6_K). Then start the best option. "
+        "The quants on the server before stay: Q4_K_M."
+    )
 
 
-def test_a_local_quant_that_is_not_tested_is_deleted_too():
-    """A folder keeps one GGUF file: a quant on the server that is not tested goes too."""
+def test_a_local_quant_that_is_not_tested_stays():
+    """Autotune never deletes a quant that was on the server before, tested or not (#122)."""
     result = plan(local="Q3_K_M")
-    assert "Q3_K_M (on the server before)" in result.steps[-1].text
+    assert "Delete the downloaded quants that do not win (" in result.steps[-1].text
+    assert result.steps[-1].text.endswith("The quants on the server before stay: Q3_K_M.")
 
 
 def test_more_sessions_fewer_tokens():

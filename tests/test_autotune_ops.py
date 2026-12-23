@@ -91,6 +91,13 @@ def test_keep_quant_deletes_the_losers(service, two_quants):
     assert not (two_quants / ".cache/huggingface/download/Qwen3-8B-Q8_0.gguf.metadata").exists()
 
 
+def test_keep_quant_keeps_a_quant_from_before(service, two_quants):
+    """A quant that was on the server before the run stays, also when another quant wins."""
+    ops = AutotuneOps(service, service.ai._client)
+    assert ops.keep_quant("Qwen/Qwen3-8B-GGUF", "Qwen3-8B-Q8_0.gguf", ["Qwen3-8B-Q8_0.gguf"]) == []
+    assert len(list(two_quants.glob("*.gguf"))) == 2
+
+
 def test_keep_quant_without_a_winner_deletes_only_downloads(service, two_quants):
     """No GGUF quant won: only what the run downloaded goes; the quant from before stays."""
     ops = AutotuneOps(service, service.ai._client)
@@ -112,6 +119,22 @@ def test_apply_makes_the_best_the_ai_settings(service, two_quants):
     image, kwargs = service.ai._client.runs[-1]
     assert image.endswith(":server-rocm-v1.2.0")
     assert kwargs["command"][1].endswith("Qwen3-8B-Q4_K_M.gguf")
+
+
+def test_the_chosen_quant_is_what_the_ai_page_loads(service, two_quants):
+    """Two quants stay in the folder: the AI page's next start loads autotune's choice, not the
+    smallest quant."""
+    model = service._local_model("Qwen/Qwen3-8B-GGUF")
+    assert model.gguf.name == "Qwen3-8B-Q4_K_M.gguf"  # no choice yet: the smallest
+    ops = AutotuneOps(service, service.ai._client)
+    ops.apply(run_row(service), step(backend="vulkan", model_file="Qwen3-8B-Q8_0.gguf"))
+    assert service._local_model("Qwen/Qwen3-8B-GGUF").gguf.name == "Qwen3-8B-Q8_0.gguf"
+    service.db.execute("UPDATE autotune_runs SET status = 'done'")
+    service.stop_ai_session("boss")
+    service.start_ai_session("boss", "Qwen/Qwen3-8B-GGUF", 0, 16384, 0.0)
+    assert service.ai._client.runs[-1][1]["command"][1].endswith("Qwen3-8B-Q8_0.gguf")
+    (two_quants / "Qwen3-8B-Q8_0.gguf").unlink()  # the chosen file is gone: the smallest again
+    assert service._local_model("Qwen/Qwen3-8B-GGUF").gguf.name == "Qwen3-8B-Q4_K_M.gguf"
 
 
 def finished_run(service, model_file: str = "Qwen3-8B-Q8_0.gguf") -> tuple[int, int]:
@@ -145,7 +168,7 @@ def test_use_settings_of_a_quant_on_the_server(service, two_quants):
         ("run", "done"),
         ("finish", "planned"),
     ]
-    assert plan["steps"][1]["text"] == "Delete Q4_K_M. Then start these settings."
+    assert plan["steps"][1]["text"] == "Start these settings."
     assert plan["steps"][0]["plus_score"] == 0.88 and plan["steps"][0]["backend"] == "vulkan"
     assert plan["summary"] == ">10 min" and plan["status"] == "planned"
     service.approve_autotune("boss", run_id)  # a plan with a run step can be approved

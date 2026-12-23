@@ -459,16 +459,17 @@ def make_plan(
             )
     if steps:
         gguf_tested = [i.candidate for i in chosen if i.candidate.engine == "llamacpp"]
-        on_server = [c for c in candidates if c.local and c.engine == "llamacpp"]
+        # With one quant there is nothing to choose between: it stays, also when it fails.
+        downloads = [c.quant for c in gguf_tested if not c.local] if len(gguf_tested) > 1 else []
+        on_server = [c.quant for c in candidates if c.local and c.engine == "llamacpp"]
         text = "Start the best option."
-        if len(gguf_tested) > 1 or any(c not in gguf_tested for c in on_server):
-            names = [f"{c.quant} (downloaded)" for c in gguf_tested if not c.local]
-            names += [f"{c.quant} (on the server before)" for c in on_server]
+        if downloads:
             text = (
-                "Delete the quants that do not win: one of "
-                + ", ".join(names)
-                + " stays. Then start the best option."
+                f"Delete the downloaded quants that do not win ({', '.join(downloads)}). "
+                "Then start the best option."
             )
+        if on_server:
+            text += f" The quants on the server before stay: {', '.join(on_server)}."
         steps.append(Step("finish", text, FINISH_SECONDS))
     if steps:
         notes.append("The AI model is not available to users while autotune runs.")

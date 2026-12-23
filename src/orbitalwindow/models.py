@@ -35,6 +35,9 @@ INCLUDE = ("*.json", "*.safetensors", "*.txt", "*.model", "*.tiktoken", "*.jinja
 EXCLUDE = ("original/*",)
 # Folder hf keeps resume metadata in, inside each model folder.
 HF_META_DIR = ".cache"
+# Names the GGUF file to load when a model folder holds more than one quant: autotune keeps the
+# quants that were on the server before, next to the one it chose (#122).
+QUANT_MARKER = ".ow-quant"
 NAME_PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}"
 REPO_RE = re.compile(rf"^{NAME_PART}/{NAME_PART}$")
 REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
@@ -339,14 +342,28 @@ class LocalModel:
         """Return the model's GGUF file, for llama.cpp.
 
         Returns:
-            The GGUF model (one quantisation per folder), or None if there is none.
+            The quant that the folder's marker names (autotune's choice), else the smallest; None
+            if there is none.
         """
         found = self.ggufs
-        return found[0] if found else None
+        try:
+            chosen = (self.path / QUANT_MARKER).read_text().strip()
+        except OSError:
+            chosen = ""
+        named = next((model for model in found if model.name == chosen), None)
+        return named or (found[0] if found else None)
+
+    def choose_gguf(self, name: str) -> None:
+        """Make one GGUF file the folder's quant (what ``gguf`` gives).
+
+        Args:
+            name: The file (the first part of a split model).
+        """
+        (self.path / QUANT_MARKER).write_text(name + "\n")
 
     @property
     def ggufs(self) -> list[GgufModel]:
-        """Return every GGUF model (quant) in the folder: one, or two during an autotune run.
+        """Return every GGUF model (quant) in the folder: usually one; autotune can leave more.
 
         Returns:
             The models, smallest first.
