@@ -45,8 +45,8 @@ from .aisession import (
     SessionChoice,
     SessionRequest,
     SessionState,
+    engine_image,
     is_xe_hpg,
-    llamacpp_image,
     reasoning_parser,
     tool_parser,
 )
@@ -2176,11 +2176,7 @@ class Service:
                 option = step.option
                 image = ""
                 if option is not None:
-                    image = (
-                        self.settings.vllm_image
-                        if option.engine == "vllm"
-                        else llamacpp_image(self.settings, vendor, option.backend)
-                    )
+                    image = engine_image(self.settings, option.engine, vendor, option.backend)
                 self.db.execute(
                     "INSERT INTO autotune_steps (run_id, position, kind, text, seconds, bytes, "
                     "quant, model_file, engine, backend, image, tokens, sessions, host_bytes) "

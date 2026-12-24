@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import fit
+from . import fit, magnitude
 
 GIB = 1024**3
 
@@ -47,6 +47,9 @@ TASK_TYPES = {
 # Arc A770 (ADR 0038). OrbitalWindow has no vLLM session for AMD.
 LLAMACPP_BACKENDS = {"amd": ("rocm", "vulkan"), "nvidia": ("cuda",), "intel": ("intel",)}
 VLLM_VENDORS = ("nvidia",)
+# Magnitude loads the same GGUF files. It is made for models that are larger than the GPU memory, so
+# it is tested with the largest quant of the plan only: each option takes a long time (#131).
+MAGNITUDE_VENDORS = ("nvidia", "amd")
 BACKEND_LABELS = {
     "rocm": "llama.cpp ROCm",
     "vulkan": "llama.cpp Vulkan",
@@ -75,6 +78,7 @@ MEMORIES = {
 LOAD_SECONDS = 60.0  # start the container, before the weights are read
 LOAD_BYTES_PER_SECOND = 400e6  # weights read from disk into the GPU (cold cache)
 VLLM_EXTRA_SECONDS = 240.0  # vLLM compiles and captures CUDA graphs at the first start
+MAGNITUDE_EXTRA_SECONDS = 300.0  # Magnitude measures the GPU and prepares the model the first time
 PROMPT_TOKENS_PER_SECOND = 1500.0  # prompt processing of all sessions together (R9700: 3,000+)
 LOAD_TEST_SHARE = 0.9  # the load test fills each session to this share of its tokens
 SPEED_SECONDS = 120.0
@@ -141,7 +145,7 @@ class Candidate:
         """Return the engine that loads this file.
 
         Returns:
-            ``vllm`` or ``llamacpp``.
+            ``vllm`` or ``llamacpp`` (Magnitude can load the same file).
         """
         return "vllm" if self.quant == SAFETENSORS else "llamacpp"
 
@@ -162,8 +166,8 @@ class Facts:
 class Option:
     """Settings that a run step tests."""
 
-    engine: str  # vllm | llamacpp
-    backend: str  # llama.cpp: rocm | vulkan | cuda | intel; "" for vLLM
+    engine: str  # vllm | llamacpp | magnitude
+    backend: str  # llama.cpp: rocm | vulkan | cuda | intel; magnitude; "" for vLLM
     quant: str
     model_file: str  # the GGUF file; "" for vLLM
     model_bytes: int
@@ -372,6 +376,8 @@ def run_seconds(option: Option, facts: Facts, task: TaskType) -> float:
     seconds = LOAD_SECONDS + option.model_bytes / LOAD_BYTES_PER_SECOND
     if option.engine == "vllm":
         seconds += VLLM_EXTRA_SECONDS
+    if option.engine == "magnitude":
+        seconds += MAGNITUDE_EXTRA_SECONDS
     if "load" in task.tests:
         tokens = option.tokens * option.sessions * LOAD_TEST_SHARE
         seconds += tokens / PROMPT_TOKENS_PER_SECOND
@@ -452,6 +458,8 @@ def make_plan(
             f"the disk ({gb_text(facts.disk_free)} free)."
         )
     chosen.sort(key=lambda item: (not item.candidate.local, item.candidate.bytes))
+    ggufs = [item for item in chosen if item.candidate.engine == "llamacpp"]
+    largest = max(ggufs, key=lambda item: item.candidate.bytes, default=None)
     steps: list[Step] = []
     for item in chosen:
         candidate = item.candidate
@@ -469,14 +477,20 @@ def make_plan(
                 )
             )
         backends = LLAMACPP_BACKENDS[facts.vendor] if candidate.engine == "llamacpp" else ("",)
-        for backend in backends:
+        tries = [(candidate.engine, backend, item.tokens) for backend in backends]
+        if item is largest and facts.vendor in MAGNITUDE_VENDORS:
+            # The load test fills each session, so the tokens must be a size that Magnitude has.
+            tokens = magnitude.context_step(item.tokens)
+            if tokens >= task.min_tokens:
+                tries.append(("magnitude", "magnitude", tokens))
+        for engine, backend, tokens in tries:
             option = Option(
-                candidate.engine,
+                engine,
                 backend,
                 candidate.quant,
                 candidate.name,
                 candidate.bytes,
-                item.tokens,
+                tokens,
                 sessions,
                 item.host_bytes,
             )

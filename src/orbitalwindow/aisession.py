@@ -187,11 +187,7 @@ def session_image(request: SessionRequest, settings: Settings) -> str:
     """
     if request.image:
         return request.image
-    if request.engine == "llamacpp":
-        return llamacpp_image(settings, request.gpu_vendor, request.backend)
-    if request.engine == "magnitude":
-        return settings.magnitude_image
-    return settings.vllm_intel_image if request.gpu_vendor == "intel" else settings.vllm_image
+    return engine_image(settings, request.engine, request.gpu_vendor, request.backend)
 
 
 def session_spec(
@@ -299,6 +295,25 @@ def session_spec(
         },
         "restart_policy": {"Name": "no"},
     }
+
+
+def engine_image(settings: Settings, engine: str, vendor: str, backend: str = "") -> str:
+    """Return the image that the settings name for an engine and a GPU vendor.
+
+    Args:
+        settings: Application settings (the images).
+        engine: ``vllm``, ``llamacpp`` or ``magnitude``.
+        vendor: The GPU setting.
+        backend: The llama.cpp backend; empty for the vendor's default.
+
+    Returns:
+        The image.
+    """
+    if engine == "llamacpp":
+        return llamacpp_image(settings, vendor, backend)
+    if engine == "magnitude":
+        return settings.magnitude_image
+    return settings.vllm_intel_image if vendor == "intel" else settings.vllm_image
 
 
 def llamacpp_image(settings: Settings, vendor: str, backend: str = "") -> str:

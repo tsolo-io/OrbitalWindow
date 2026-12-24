@@ -6,7 +6,7 @@
 
 import pytest
 
-from orbitalwindow import autotune, fit
+from orbitalwindow import autotune, fit, magnitude
 from orbitalwindow.autotune import Candidate, Facts
 from orbitalwindow.users import ValidationError
 
@@ -82,8 +82,9 @@ def plan(
 
 
 def options_of(result: autotune.Plan) -> dict[str, autotune.Option]:
-    """Return the option of each quant that a plan tests."""
-    return {step.quant: step.option for step in result.steps if step.option}
+    """Return the llama.cpp or vLLM option of each quant that a plan tests."""
+    options = [step.option for step in result.steps if step.option]
+    return {option.quant: option for option in options if option.engine != "magnitude"}
 
 
 def test_quant_bits():
@@ -118,6 +119,7 @@ def test_amd_plan_two_quants_two_backends():
         ("download", "Q6_K", ""),
         ("run", "Q6_K", "rocm"),
         ("run", "Q6_K", "vulkan"),
+        ("run", "Q6_K", "magnitude"),
         ("finish", "", ""),
     ]
     q4, q6 = result.steps[1].option, result.steps[4].option
@@ -137,7 +139,7 @@ def test_amd_plan_two_quants_two_backends():
     assert result.steps[1].text.startswith(
         "Run llama.cpp ROCm, Q4_K_M, 131,072 tokens per session, 2 sessions: run >"
     )
-    assert result.summary.startswith("4 runs, 48 GB download, >")
+    assert result.summary.startswith("5 runs, 48 GB download, >")
     assert result.notes == ("The AI model is not available to users while autotune runs.",)
     assert result.steps[-1].text == (
         "Delete the downloaded quants that do not win (Q4_K_M, Q6_K). Then start the best option."
@@ -186,6 +188,20 @@ def test_system_memory_tests_a_larger_quant():
     assert any(t.startswith("BF16:") and "32 GB can be used" in t for t in result.skipped)
 
 
+def test_magnitude_runs_the_largest_quant():
+    """Magnitude is tested one time, with the quant that needs system memory when there is one, and
+    with a context that it has."""
+    result = plan(memory="system")
+    found = [s.option for s in result.steps if s.option and s.option.engine == "magnitude"]
+    assert [option.quant for option in found] == ["Q8_0"]
+    assert found[0].tokens in magnitude.CONTEXT_STEPS
+    assert 65_536 <= found[0].tokens <= options_of(result)["Q8_0"].tokens
+    assert found[0].label.startswith("Magnitude, Q8_0, ")
+    llama = next(s for s in result.steps if s.quant == "Q8_0" and s.kind == "run")
+    ours = next(s for s in result.steps if s.option is found[0])
+    assert ours.option.host_bytes == llama.option.host_bytes > 0
+
+
 def test_quality_leaves_out_the_speed_quant():
     """Quality tests the largest quants; the smallest only when there is no other choice."""
     assert set(options_of(plan(priority="quality", memory="system"))) == {"Q6_K", "Q8_0"}
@@ -209,7 +225,7 @@ def test_nvidia_and_intel_backends():
         "coding", 2, "m", "abc", with_weights, facts(vendor="nvidia"), estimate(2)
     )
     engines = {(s.option.engine, s.option.backend) for s in nvidia.steps if s.option}
-    assert engines == {("llamacpp", "cuda"), ("vllm", "")}
+    assert engines == {("llamacpp", "cuda"), ("magnitude", "magnitude"), ("vllm", "")}
     intel = autotune.make_plan(
         "coding", 2, "m", "abc", with_weights, facts(vendor="intel"), estimate(2)
     )
@@ -270,6 +286,7 @@ def test_plan_is_saved_and_shown(amd_server):
         ("download", "Q8_0", ""),
         ("run", "Q8_0", "rocm"),
         ("run", "Q8_0", "vulkan"),
+        ("run", "Q8_0", "magnitude"),
         ("finish", "", ""),
     ]
     first_run = run["steps"][1]
@@ -277,8 +294,9 @@ def test_plan_is_saved_and_shown(amd_server):
     assert run["steps"][2]["image"].endswith(":server-vulkan-v1.2.0")
     assert (first_run["tokens"], first_run["sessions"]) == (131_072, 2)
     assert first_run["status"] == "planned"
-    assert run["summary"].startswith("4 runs, 13 GB download, >")
-    assert run["runs"] == 4
+    assert run["summary"].startswith("5 runs, 13 GB download, >")
+    assert run["runs"] == 5
+    assert run["steps"][6]["image"] == "magnitudedev/magnitude:0.3.50"
     audit = amd_server.db.one("SELECT * FROM audit ORDER BY id DESC LIMIT 1")
     assert audit["action"] == "ai.autotune.plan"
 
