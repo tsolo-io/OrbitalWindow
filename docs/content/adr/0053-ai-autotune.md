@@ -53,6 +53,19 @@ for a task type and keeps the results, so that an admin can go back to tested se
   benchmark row, so it shows on the benchmarks page.
 - The work comes in three PRs: the plan (this ADR), the runner, and the page.
 
+- **Priority and memory (#129, added 2026-12-24):** the admin chooses both with the plan.
+  - *Quick* keeps the rule above. *Quality* takes the highest HumanEval+, also when it is slow, and
+    the most tokens/s only when it is equal. There is no minimum speed (Martin, on #129).
+  - *GPU memory only* tests only quants that fit on the GPU. *GPU and system memory* also tests the
+    largest quant whose experts fit in the free system memory, less 8 GB for the desktops and
+    services. When that is too little, it tries fewer tokens per session. The memory of the
+    running model counts as free, because autotune stops that model. In run 1 it did not, and the
+    larger quants were left out for that reason.
+  - *Quality* leaves out the speed quant when there are two larger ones. A plan has at most three
+    quants.
+  - Tokens per session above the minimum still do not count. The page names a tested option with
+    more tokens than the best one, so the admin can take it.
+  - Each run step and benchmark stores the GPU and system memory that the model really used.
 - **Run a benchmark's model again (#130, added 2026-12-24):** each session and benchmark keeps its
   full settings: engine, backend, GGUF file, sessions, engine image and the model's commit. The Run
   button on a benchmark report starts exactly these, with the recorded image and not the current

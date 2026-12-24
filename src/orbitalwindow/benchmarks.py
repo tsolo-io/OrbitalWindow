@@ -161,6 +161,7 @@ class Benchmarker:
         session: Callable[[], aisession.SessionState],
         start_session: Callable[[str], None],
         api_key: Callable[[], str],
+        memory: Callable[[], tuple[int | None, int | None]] = lambda: (None, None),
     ) -> None:
         """Create the benchmark worker; call ``start`` to run it.
 
@@ -172,6 +173,7 @@ class Benchmarker:
             session: Returns the AI session's state.
             start_session: Starts the AI session with a model (suggested settings).
             api_key: Returns the AI session's API key.
+            memory: Returns the GPU and system memory that the AI session uses now, in bytes.
         """
         self._client = client
         self._db = db
@@ -180,6 +182,7 @@ class Benchmarker:
         self._session = session
         self._start_session = start_session
         self._api_key = api_key
+        self._memory = memory
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._image_ready = False
@@ -411,6 +414,8 @@ class Benchmarker:
         if code != 0 or not (folder / "samples.jsonl").exists():
             self._fail(row["id"], output.strip()[-1500:] or f"exit code {code}")
             return
+        gpu_bytes, host_bytes = self._memory()  # the model has answered every task (#129)
+        self._set(row["id"], gpu_bytes=gpu_bytes, host_bytes=host_bytes)
         self._client.containers.run(
             BENCH_IMAGE,
             ["evalplus.evaluate", "--dataset", row["suite"], "--samples", f"{MOUNT}/samples.jsonl"],

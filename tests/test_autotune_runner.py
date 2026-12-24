@@ -53,6 +53,9 @@ class FakeOps:
     def gpu_used(self):
         return 20 * 1024**3
 
+    def host_used(self):
+        return 6 * 1024**3
+
     def launch_tests(self, run, step):
         self.calls.append(("tests", step["id"]))
 
@@ -342,3 +345,39 @@ def test_choose_best_limits():
     ):
         assert autotune.choose_best([base | change], task) is None
     assert autotune.choose_best([base], task) == base
+
+
+def test_choose_best_by_priority():
+    """Quick takes the fastest within 1 point; Quality the highest score, then the fastest."""
+    task = autotune.TASK_TYPES["coding"]
+    small, large, large_slow = (
+        {
+            "kind": "run",
+            "status": "done",
+            "errors": 0,
+            "tokens": 131_072,
+            "plus_score": score,
+            "session_tokens_per_second": speed,
+        }
+        for score, speed in ((0.875, 50.0), (0.88, 9.0), (0.88, 4.0))
+    )
+    options = [large_slow, small, large]
+    assert autotune.choose_best(options, task) is small
+    assert autotune.choose_best(options, task, "quality") is large
+
+
+def test_a_quality_run_keeps_the_slow_winner(service, run):
+    """The runner uses the priority of the run, and stores the system memory that was used."""
+    service.db.execute("UPDATE autotune_runs SET priority = 'quality' WHERE id = ?", [run])
+    ops = FakeOps()
+    tuner = Autotuner(service.db, ops)
+    ids = [step["id"] for step in steps(service, run)]
+    pass_run_step(tuner, ops, ids[0], tps=4.0, plus=0.805)
+    pass_run_step(tuner, ops, ids[1], tps=55.0, plus=0.80)
+    tuner.step()
+    ops.downloads[1]["status"] = "failed"
+    tuner.step()
+    tuner.step()
+    row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run])
+    assert row["best_step"] == ids[0]
+    assert steps(service, run)[0]["host_used_bytes"] == 6 * 1024**3

@@ -217,11 +217,29 @@ def test_autotune_results_on_the_pages(service, two_quants):
     results = result_rows(plan)
     assert results[0]["best"] == "★" and results[0]["plus"] == "88.0 %"
     assert results[0]["session"] == "50.0" and results[0]["can_use"]
+    assert results[0]["tokens"] == "16,384" and results[0]["memory"] == "–"
     service.db.execute(
         "UPDATE autotune_steps SET status = 'running', phase = 'humaneval' WHERE id = ?",
         [step_id],
     )
     assert step_rows(service.get_autotune(run_id))[0]["status"] == "running: HumanEval+"
+
+
+def test_an_option_with_more_tokens_is_named(service, two_quants):
+    """The rule stays, but the admin sees an option with a longer context than the winner."""
+    from orbitalwindow.ui.autotune import more_tokens_text
+
+    run_id, step_id = finished_run(service)
+    assert more_tokens_text(service.get_autotune(run_id)) == ""
+    service.db.execute(
+        "INSERT INTO autotune_steps (run_id, position, kind, status, text, quant, engine, backend, "
+        "tokens, sessions, plus_score, session_tokens_per_second) VALUES (?, 1, 'run', 'done', "
+        "'x', 'IQ4_XS', 'llamacpp', 'vulkan', 131072, 2, 0.861, 40)",
+        [run_id],
+    )
+    text = more_tokens_text(service.get_autotune(run_id))
+    assert "llama.cpp Vulkan, IQ4_XS, 131,072 tokens per session" in text
+    assert "HumanEval+ 86.1 %, 40.0 tokens/s" in text and "HumanEval+ 88.0 % and 50.0" in text
 
 
 def test_run_summary_says_where_a_run_is(service, two_quants):

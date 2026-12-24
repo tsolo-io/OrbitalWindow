@@ -64,7 +64,9 @@ def facts(**changes) -> Facts:
     return Facts(**(values | changes))
 
 
-def plan(sessions: int = 2, local: str = "", **changes) -> autotune.Plan:
+def plan(
+    sessions: int = 2, local: str = "", priority: str = "quick", memory: str = "gpu", **changes
+) -> autotune.Plan:
     """Plan coding on the model."""
     return autotune.make_plan(
         "coding",
@@ -74,7 +76,14 @@ def plan(sessions: int = 2, local: str = "", **changes) -> autotune.Plan:
         candidates(local),
         facts(**changes),
         estimate(sessions),
+        priority,
+        memory,
     )
+
+
+def options_of(result: autotune.Plan) -> dict[str, autotune.Option]:
+    """Return the option of each quant that a plan tests."""
+    return {step.quant: step.option for step in result.steps if step.option}
 
 
 def test_quant_bits():
@@ -116,10 +125,13 @@ def test_amd_plan_two_quants_two_backends():
     assert 65_536 <= q6.tokens < 131_072  # less room next to the larger weights
     assert q6.tokens % 1024 == 0 and q4.host_bytes == q6.host_bytes == 0
     assert q4.sessions == 2
-    # Below 4 bits is not a choice; Q8_0 fits only with host memory, BF16 not at all.
+    # Below 4 bits is not a choice; Q8_0 and BF16 fit only with system memory.
     assert not any("Q2_K" in text or "Q3_K_M" in text for text in result.skipped)
     assert any(text.startswith("BF16:") for text in result.skipped)
-    assert "Not tested, they need experts in host memory (slower): Q8_0." in result.skipped
+    assert any(
+        text.startswith("Q8_0: it needs ") and text.endswith("the plan uses GPU memory only.")
+        for text in result.skipped
+    )
     assert result.download_bytes == (21 + 27) * GIB
     assert result.steps[0].text == "Download u/M-GGUF Q4_K_M: 21 GB download, >10 min"
     assert result.steps[1].text.startswith(
@@ -155,12 +167,39 @@ def test_more_sessions_fewer_tokens():
     """Each session has its own cache: with more sessions, a large quant no longer fits."""
     four = plan(sessions=4)
     assert {step.quant for step in four.steps if step.kind == "run"} == {"Q4_K_M"}
-    assert "Not tested, they need experts in host memory (slower): Q6_K, Q8_0." in four.skipped
-    # 10 sessions: nothing fits on the GPU. Only the smallest quant, with experts in host memory.
-    ten = plan(sessions=10)
-    runs = [step.option for step in ten.steps if step.kind == "run"]
-    assert {option.quant for option in runs} == {"Q4_K_M"}
-    assert all(option.host_bytes > 0 for option in runs)
+    assert any(text.startswith("Q6_K: it needs ") for text in four.skipped)
+    # 10 sessions: nothing fits on the GPU. The plan is empty, or it uses system memory.
+    assert not plan(sessions=10).steps
+    ten = options_of(plan(sessions=10, memory="system"))
+    assert ten and all(option.host_bytes > 0 for option in ten.values())
+
+
+def test_system_memory_tests_a_larger_quant():
+    """With system memory the largest quant that fits is tested too, and its line says how much
+    goes there. BF16 needs more than the 32 GB that can be used."""
+    result = plan(memory="system")
+    options = options_of(result)
+    assert set(options) == {"Q4_K_M", "Q6_K", "Q8_0"}
+    assert options["Q6_K"].host_bytes == 0 < options["Q8_0"].host_bytes <= 32 * GIB
+    line = next(s.text for s in result.steps if s.kind == "run" and s.quant == "Q8_0")
+    assert "GB of experts in system memory" in line
+    assert any(t.startswith("BF16:") and "32 GB can be used" in t for t in result.skipped)
+
+
+def test_quality_leaves_out_the_speed_quant():
+    """Quality tests the largest quants; the smallest only when there is no other choice."""
+    assert set(options_of(plan(priority="quality", memory="system"))) == {"Q6_K", "Q8_0"}
+    assert set(options_of(plan(priority="quality"))) == {"Q4_K_M", "Q6_K"}
+
+
+def test_fewer_tokens_when_the_system_memory_is_small():
+    """Less cache leaves room for experts on the GPU, so a quant can still fit with fewer
+    tokens."""
+    much = options_of(plan(memory="system"))["Q8_0"]
+    need = much.host_bytes
+    little = options_of(plan(memory="system", host_free=need + fit.HOST_MARGIN_BYTES - GIB))["Q8_0"]
+    assert 65_536 <= little.tokens < much.tokens
+    assert little.host_bytes <= need - GIB
 
 
 def test_nvidia_and_intel_backends():
@@ -190,7 +229,7 @@ def test_nothing_fits():
     result = plan(gpu=small, host_free=4 * GIB)
     assert result.steps == () and result.notes == ()
     assert all(
-        "tokens per session" in text or "host memory" in text or "does not fit" in text
+        "tokens per session" in text or "system memory" in text or "does not fit" in text
         for text in result.skipped
     )
 
@@ -277,6 +316,22 @@ def test_a_plan_without_options_cannot_be_approved(amd_server, monkeypatch):
     assert run["steps"] == [] and len(run["skipped"]) == 2
     with pytest.raises(ValidationError, match="no options to test"):
         amd_server.approve_autotune("boss", run_id)
+
+
+def test_the_choices_are_saved(amd_server, monkeypatch):
+    """The run keeps the priority and memory; memory of the running model counts as free."""
+    from orbitalwindow.ui.autotune import choice_text
+
+    monkeypatch.setattr(amd_server.ai, "host_memory", lambda: 5 * GIB)
+    assert amd_server.autotune_facts().host_free == 45 * GIB
+    run_id = amd_server.plan_autotune(
+        "boss", "coding", 2, "Qwen/Qwen3-8B-GGUF", "quality", "system"
+    )
+    run = amd_server.get_autotune(run_id)
+    assert (run["priority"], run["memory"]) == ("quality", "system")
+    assert choice_text(run).startswith("Quality: ") and "system memory" in choice_text(run)
+    with pytest.raises(ValidationError, match="priority or memory"):
+        amd_server.plan_autotune("boss", "coding", 2, "Qwen/Qwen3-8B-GGUF", "slow")
 
 
 def test_plan_refuses_bad_input(amd_server):

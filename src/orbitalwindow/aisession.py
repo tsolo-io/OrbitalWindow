@@ -583,6 +583,28 @@ class AiSessions:
             revision=row.get("revision"),
         )
 
+    def host_memory(self) -> int | None:
+        """Return the system memory that the session's processes use now.
+
+        It leaves out the page cache (the model file that was read), which Linux frees when other
+        programs need the memory.
+
+        Returns:
+            Bytes, or None without a session or when Docker can't tell.
+        """
+        container = self._container()
+        if container is None:
+            return None
+        try:
+            stats = container.stats(stream=False, one_shot=True)
+        except docker.errors.APIError as exc:
+            log.warning("could not read the memory of the AI session: %s", exc)
+            return None
+        parts = (stats.get("memory_stats") or {}).get("stats") or {}
+        if "anon" in parts:  # cgroup v2
+            return int(parts["anon"]) + int(parts.get("shmem", 0))
+        return int(parts["rss"]) if "rss" in parts else None
+
     def log_tail(self, lines: int = 20) -> str:
         """Return the end of the running session's log.
 
