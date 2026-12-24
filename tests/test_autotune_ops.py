@@ -107,6 +107,17 @@ def test_keep_quant_without_a_winner_deletes_only_downloads(service, two_quants)
     assert [p.name for p in two_quants.glob("*.gguf")] == ["Qwen3-8B-Q4_K_M.gguf"]
 
 
+def test_keep_quant_deletes_a_losing_basalt_file(service, two_quants):
+    """The folder of the Basalt repository goes with its only file; other models stay."""
+    folder = service.models.root / "j" / "M-Basalt"
+    (folder / ".cache/huggingface/download").mkdir(parents=True)
+    (folder / "M-NVFP4.basalt").write_bytes(b"x")
+    ops = AutotuneOps(service, service.ai._client)
+    assert ops.keep_quant("j/M-Basalt", "M-NVFP4.basalt", ["M-NVFP4.basalt"]) == []
+    assert ops.keep_quant("j/M-Basalt", "", ["M-NVFP4.basalt"]) == ["M-NVFP4.basalt"]
+    assert not folder.exists() and len(list(two_quants.glob("*.gguf"))) == 2
+
+
 def test_apply_makes_the_best_the_ai_settings(service, two_quants):
     """The best option's engine, backend and sessions become the AI settings, and it starts."""
     ops = AutotuneOps(service, service.ai._client)

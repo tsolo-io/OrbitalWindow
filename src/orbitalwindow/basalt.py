@@ -40,6 +40,25 @@ BLACKWELL_RE = re.compile(r"RTX 50[5-9]0|Blackwell|GB10|DGX Spark|RTX Spark", re
 PART_RE = re.compile(r"-(\d{2})\.basalt$")
 # The number formats are the end of the name, e.g. ``NVFP4-DQ6_K`` or ``UD-IQ4_XS``.
 QUANT_RE = re.compile(r"-((?:NVFP|MXFP|STQ|EXL|UD-|I?Q\d|F8|F16|BF16).*)$", re.IGNORECASE)
+BITS_RE = re.compile(r"(?:FP|Q|F)(\d)", re.IGNORECASE)
+# The Basalt repositories that autotune knows: model name -> repository, and how the names of the
+# model's files start when the repository has more than one model. Only models of an author that we
+# looked at are here, so a search on Hugging Face can't bring in an unknown one.
+KNOWN = {
+    "qwen4-35b-a3b": ("jesdga/Qwen4-35B-A3B-Basalt", ""),
+    "qwen3.6-35b-a3b": ("jesdga/Qwen3.6-35B-A3B-Basalt", ""),
+    "qwen3.8-27b": ("jesdga/Qwen3.8-27B-Basalt", ""),
+    "qwen3.8-flash-next": ("jesdga/Qwen3.8-Flash-Next-Basalt", ""),
+    "gemma-4-12b-it": ("jesdga/Gemma-4-Basalt", "Gemma-4-12B-it"),
+    "gemma-4-26b-a4b-it": ("jesdga/Gemma-4-Basalt", "Gemma-4-26B-A4B-it"),
+    "gemma-4-31b-it": ("jesdga/Gemma-4-Basalt", "Gemma-4-31B-it"),
+    "hy4-flash": ("jesdga/Hy4-flash-Basalt", ""),
+    "inkling-2-mini": ("jesdga/Inkling-2-Mini-Basalt", ""),
+    "deepseek-v4.1-flash-1017": ("jesdga/DeepSeek-V4.1-Flash-1017-Basalt", ""),
+    "deepseek-v4.1-flash-1214": ("jesdga/DeepSeek-V4.1-Flash-1214-Basalt", ""),
+}
+# What repositories add to the name of the same model: the format, or ``Qwen_`` in front.
+FORMAT_RE = re.compile(r"^[a-z0-9]+_|-(?:gguf|fp8|awq|gptq|nvfp4)$")
 MAGIC = b"BASALTMF"
 HEADER_BYTES = 64 << 10
 BUILD_JOB_BYTES = 4 << 30  # memory to allow for each compiler of the image build
@@ -98,6 +117,32 @@ def packs(files: list[tuple[str, int]]) -> list[GgufModel]:
             )
         )
     return sorted(found, key=lambda model: (model.bytes, model.name))
+
+
+def bits(quant: str) -> int | None:
+    """Return the bits per weight that the name of a pack says.
+
+    Args:
+        quant: For example ``NVFP4``, ``NVFP4-DQ6_K`` or ``UD-IQ1_M``.
+
+    Returns:
+        The bits of the first format in the name, or None when there is none.
+    """
+    match = BITS_RE.search(quant)
+    return int(match.group(1)) if match else None
+
+
+def known_packs(repo: str) -> tuple[str, str] | None:
+    """Find the Basalt repository of a model.
+
+    Args:
+        repo: The model id, e.g. ``unsloth/Qwen4-35B-A3B-GGUF``. A changed model (a fine-tune) has
+            another name, so it is not found.
+
+    Returns:
+        The repository, and how the names of the model's files start; None when there is none.
+    """
+    return KNOWN.get(FORMAT_RE.sub("", repo.rpartition("/")[2].lower()))
 
 
 def read_pack(read: Callable[[int, int], bytes], seqs: int = gguf.SWA_SEQS) -> Pack | None:

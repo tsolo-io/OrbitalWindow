@@ -202,6 +202,48 @@ def test_magnitude_runs_the_largest_quant():
     assert ours.option.host_bytes == llama.option.host_bytes > 0
 
 
+def basalt_plan(gpu: str = "NVIDIA GeForce RTX 5090", **changes) -> autotune.Plan:
+    """Plan a model that has two Basalt files in another repository."""
+    packs = [
+        Candidate(quant, f"M-{quant}.basalt", size * GIB, repo="j/M-Basalt", revision="def")
+        for quant, size in (("NVFP4", 20), ("MXFP8", 24), ("UD-IQ1_M", 9))
+    ]
+    return autotune.make_plan(
+        "coding",
+        2,
+        "u/M-GGUF",
+        "abc",
+        candidates() + packs,
+        facts(vendor="nvidia", gpu=fit.Gpu(gpu, 32 * GIB, 30 * GIB)),
+        estimate(2),
+        **changes,
+    )
+
+
+@pytest.mark.parametrize(("priority", "quant"), [("quick", "NVFP4"), ("quality", "MXFP8")])
+def test_basalt_runs_one_file_of_its_own_repository(priority, quant):
+    """One Basalt file is tested, downloaded from its repository at its commit."""
+    result = basalt_plan(priority=priority)
+    steps = [s for s in result.steps if s.model_file.endswith(".basalt")]
+    assert [(s.kind, s.quant, s.repo, s.revision) for s in steps] == [
+        ("download", quant, "j/M-Basalt", "def"),
+        ("run", quant, "j/M-Basalt", "def"),
+    ]
+    assert steps[0].text.startswith(f"Download j/M-Basalt {quant}: ")
+    assert steps[1].option.label.startswith(f"Basalt, {quant}, ")
+    assert (steps[1].option.engine, steps[1].option.backend) == ("basalt", "basalt")
+    assert all(not s.repo for s in result.steps if s not in steps)
+    assert f"Basalt {quant}" in result.steps[-1].text  # deleted when it does not win
+    assert any(line.startswith("Not tested, one Basalt file") for line in result.skipped)
+
+
+def test_basalt_needs_blackwell():
+    """On an older GPU the plan says why Basalt is not tested."""
+    result = basalt_plan("NVIDIA GeForce RTX 4090")
+    assert not any(s.model_file.endswith(".basalt") for s in result.steps)
+    assert "Basalt NVFP4: it needs an NVIDIA Blackwell GPU." in result.skipped
+
+
 def test_quality_leaves_out_the_speed_quant():
     """Quality tests the largest quants; the smallest only when there is no other choice."""
     assert set(options_of(plan(priority="quality", memory="system"))) == {"Q6_K", "Q8_0"}
@@ -371,3 +413,44 @@ def test_facts_use_this_servers_past_downloads(amd_server):
     facts = amd_server.autotune_facts()
     assert facts.download_speed == pytest.approx(200e6)
     assert (facts.vendor, facts.gpu.total, facts.host_free) == ("amd", 32 * GIB, 40 * GIB)
+
+
+def test_the_service_adds_the_known_basalt_repository(amd_server, monkeypatch):
+    """The plan for a GGUF repository also tests the Basalt file, on a Blackwell GPU only."""
+    from test_ai_models import gguf_info
+
+    from orbitalwindow import basalt
+    from orbitalwindow.metrics import GpuStat
+    from orbitalwindow.models import parse_repo_info
+
+    def inspect(repo, rev, token):
+        """Return the Basalt repository or the GGUF one."""
+        if not repo.endswith("-Basalt"):
+            return gguf_info(repo)
+        siblings = [
+            {"rfilename": f"Gemma-4-{name}.basalt", "size": 13 * GIB}
+            for name in ("12B-it-F8", "26B-A4B-it-NVFP4-F8")
+        ]
+        return parse_repo_info({"id": repo, "sha": "bbb", "siblings": siblings})
+
+    monkeypatch.setattr(amd_server.hub, "inspect", inspect)
+    pack = basalt.Pack("gemma4", SHAPE, 13 * GIB, 0, 0)
+    monkeypatch.setattr(amd_server.hub, "basalt_pack", lambda *args: pack)
+    amd_server.db.set_setting("gpu_vendor", "nvidia")
+    for name, count in (("RTX 4090", 0), ("RTX 5090", 1)):
+        monkeypatch.setattr(
+            amd_server.gpus, "stats", lambda name=name: [GpuStat(0, name, 0, 0, 32 * GIB)]
+        )
+        run_id = amd_server.plan_autotune("boss", "coding", 2, "unsloth/gemma-4-12B-it-GGUF")
+        run = amd_server.get_autotune(run_id)
+        rows = [s for s in run["steps"] if s["kind"] == "run" and s["engine"] == "basalt"]
+        assert len(rows) == count
+    row = rows[0]
+    assert (row["repo"], row["revision"]) == ("jesdga/Gemma-4-Basalt", "bbb")
+    assert (row["model_file"], row["image"]) == ("Gemma-4-12B-it-F8.basalt", "ow-basalt:v0.9.0")
+    assert run["repo"] == "unsloth/gemma-4-12B-it-GGUF"
+
+    amd_server.db.execute("UPDATE autotune_steps SET status = 'done' WHERE id = ?", [row["id"]])
+    again = amd_server.get_autotune(amd_server.plan_use_settings("boss", row["id"]))
+    assert again["repo"] == "jesdga/Gemma-4-Basalt" and again["revision"] == "bbb"
+    assert again["steps"][0]["text"].startswith("Download jesdga/Gemma-4-Basalt F8")

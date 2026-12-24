@@ -48,4 +48,9 @@ Two things are different from the other engines:
 - Code completion in editors is off, because OrbitalWindow does not read the vocabulary in a `.basalt`
   file. An AI manager can set it by hand for a model.
 - Basalt is young (0.9) and has a small number of models.
-- Autotune does not test Basalt yet. That is the next step of #95.
+- Autotune tests Basalt on a Blackwell GPU, with one file, because each option adds a download and
+  about 30 minutes. A step of a plan can have its own repository, because Basalt's files are not in
+  the repository of the model. The repositories are a list in the code (`basalt.KNOWN`): a search on
+  Hugging Face could bring in the files of an unknown author. A new model needs a new line there.
+- A Basalt file can be made from another version of the weights than the GGUF quants (Qwen3.8-27B:
+  QUASAR). HumanEval+ then compares the models too, not only the engines.

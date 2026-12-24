@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import fit, magnitude
+from . import basalt, fit, magnitude
 
 GIB = 1024**3
 
@@ -50,6 +50,7 @@ VLLM_VENDORS = ("nvidia",)
 # Magnitude loads the same GGUF files. It is made for models that are larger than the GPU memory, so
 # it is tested with the largest quant of the plan only: each option takes a long time (#131).
 MAGNITUDE_VENDORS = ("nvidia", "amd")
+# Basalt has its own files, so it needs its own download: one file is tested (#95).
 BACKEND_LABELS = {
     "rocm": "llama.cpp ROCm",
     "vulkan": "llama.cpp Vulkan",
@@ -79,6 +80,7 @@ MEMORIES = {
 LOAD_SECONDS = 60.0  # start the container, before the weights are read
 LOAD_BYTES_PER_SECOND = 400e6  # weights read from disk into the GPU (cold cache)
 VLLM_EXTRA_SECONDS = 240.0  # vLLM compiles and captures CUDA graphs at the first start
+BASALT_EXTRA_SECONDS = 600.0  # the server builds the image of Basalt the first time
 MAGNITUDE_EXTRA_SECONDS = 300.0  # Magnitude measures the GPU and prepares the model the first time
 PROMPT_TOKENS_PER_SECOND = 1500.0  # prompt processing of all sessions together (R9700: 3,000+)
 LOAD_TEST_SHARE = 0.9  # the load test fills each session to this share of its tokens
@@ -134,20 +136,24 @@ def time_text(seconds: float) -> str:
 
 @dataclass(frozen=True)
 class Candidate:
-    """A file an engine can load: one GGUF quant, or the safetensors weights."""
+    """A file an engine can load: a GGUF quant, a Basalt file, or the safetensors weights."""
 
     quant: str  # e.g. ``Q4_K_M``, or ``SAFETENSORS``
-    name: str  # the GGUF file to load (the first part of a split model); "" for safetensors
+    name: str  # the file to load (the first part of a split model); "" for safetensors
     bytes: int
     local: bool = False  # already on the server: no download
+    repo: str = ""  # Basalt: the repository, when it is not the plan's
+    revision: str = ""
 
     @property
     def engine(self) -> str:
         """Return the engine that loads this file.
 
         Returns:
-            ``vllm`` or ``llamacpp`` (Magnitude can load the same file).
+            ``vllm``, ``basalt`` or ``llamacpp`` (Magnitude can load the same file).
         """
+        if self.name.endswith(basalt.SUFFIX):
+            return "basalt"
         return "vllm" if self.quant == SAFETENSORS else "llamacpp"
 
 
@@ -167,10 +173,10 @@ class Facts:
 class Option:
     """Settings that a run step tests."""
 
-    engine: str  # vllm | llamacpp | magnitude
-    backend: str  # llama.cpp: rocm | vulkan | cuda | intel; magnitude; "" for vLLM
+    engine: str  # vllm | llamacpp | magnitude | basalt
+    backend: str  # llama.cpp: rocm | vulkan | cuda | intel; magnitude | basalt; "" for vLLM
     quant: str
-    model_file: str  # the GGUF file; "" for vLLM
+    model_file: str  # the GGUF or Basalt file; "" for vLLM
     model_bytes: int
     tokens: int  # tokens per session
     sessions: int
@@ -199,6 +205,8 @@ class Step:
     quant: str = ""
     model_file: str = ""
     option: Option | None = None  # run: what it tests
+    repo: str = ""  # the model, when it is not the plan's
+    revision: str = ""
 
 
 @dataclass(frozen=True)
@@ -363,6 +371,25 @@ def choose_quants(fits: list[_Fit], priority: str = "quick") -> list[_Fit]:
     return sorted(chosen, key=lambda item: item.candidate.bytes)
 
 
+def choose_pack(fits: list[_Fit], priority: str = "quick") -> _Fit | None:
+    """Choose the one Basalt file to test.
+
+    Args:
+        fits: The Basalt files that fit, any order.
+        priority: A key of ``PRIORITIES``.
+
+    Returns:
+        ``quality``: the largest. ``quick``: one that is on the server, else the smallest, which
+        has the largest part on the GPU. None for an empty list.
+    """
+    if not fits:
+        return None
+    by_size = sorted(fits, key=lambda item: item.candidate.bytes)
+    if priority == "quality":
+        return by_size[-1]
+    return next((item for item in by_size if item.candidate.local), by_size[0])
+
+
 def run_seconds(option: Option, facts: Facts, task: TaskType) -> float:
     """Estimate how long a run step takes: start the model, then the task type's tests.
 
@@ -377,6 +404,8 @@ def run_seconds(option: Option, facts: Facts, task: TaskType) -> float:
     seconds = LOAD_SECONDS + option.model_bytes / LOAD_BYTES_PER_SECOND
     if option.engine == "vllm":
         seconds += VLLM_EXTRA_SECONDS
+    if option.engine == "basalt":
+        seconds += BASALT_EXTRA_SECONDS
     if option.engine == "magnitude":
         seconds += MAGNITUDE_EXTRA_SECONDS
     if "load" in task.tests:
@@ -407,7 +436,7 @@ def make_plan(
         sessions: Sessions at the same time.
         repo: The model (Hugging Face repository).
         revision: The commit the plan was made for.
-        candidates: The files of the repository that an engine can load.
+        candidates: The files of the model that an engine can load.
         facts: The server.
         estimate: Estimates a candidate at a number of tokens per session, with the sessions.
         priority: A key of ``PRIORITIES``.
@@ -423,6 +452,7 @@ def make_plan(
     skipped: list[str] = []
     notes: list[str] = []
     gguf_fits: list[_Fit] = []
+    pack_fits: list[_Fit] = []
     vllm_fit: _Fit | None = None
     for candidate in candidates:
         if candidate.engine == "vllm" and facts.vendor not in VLLM_VENDORS:
@@ -433,11 +463,21 @@ def make_plan(
                 continue  # not a choice: too little quality, not worth a line in the plan
             if facts.vendor not in LLAMACPP_BACKENDS:
                 continue
+        if candidate.engine == "basalt":
+            if facts.gpu is None or not basalt.BLACKWELL_RE.search(facts.gpu.name):
+                skipped.append(f"Basalt {candidate.quant}: it needs an NVIDIA Blackwell GPU.")
+                continue
+            bits = basalt.bits(candidate.quant)
+            if bits is not None and bits < MIN_BITS:
+                continue
         found = _fit(candidate, task, facts, estimate, memory)
         if isinstance(found, str):
-            skipped.append(f"{candidate.quant}: {found}.")
+            name = "Basalt " if candidate.engine == "basalt" else ""
+            skipped.append(f"{name}{candidate.quant}: {found}.")
         elif candidate.engine == "vllm":
             vllm_fit = found
+        elif candidate.engine == "basalt":
+            pack_fits.append(found)
         else:
             gguf_fits.append(found)
     chosen = choose_quants(gguf_fits, priority)
@@ -448,6 +488,12 @@ def make_plan(
         )
     if vllm_fit is not None:
         chosen.append(vllm_fit)
+    pack = choose_pack(pack_fits, priority)
+    if pack is not None:
+        chosen.append(pack)
+        if len(pack_fits) > 1:
+            names = ", ".join(i.candidate.quant for i in pack_fits if i is not pack)
+            skipped.append(f"Not tested, one Basalt file is tested: {names}.")
     # Each download stays on the disk until the end of the run.
     while chosen and sum(i.candidate.bytes for i in chosen if not i.candidate.local) > (
         facts.disk_free
@@ -465,19 +511,26 @@ def make_plan(
     for item in chosen:
         candidate = item.candidate
         if not candidate.local:
+            source = candidate.repo or repo
             seconds = candidate.bytes / max(facts.download_speed, 1.0)
             steps.append(
                 Step(
                     "download",
-                    f"Download {repo} {candidate.quant}: {gb_text(candidate.bytes)} download, "
+                    f"Download {source} {candidate.quant}: {gb_text(candidate.bytes)} download, "
                     f"{time_text(seconds)}",
                     seconds,
                     candidate.bytes,
                     candidate.quant,
                     candidate.name,
+                    repo=candidate.repo,
+                    revision=candidate.revision,
                 )
             )
-        backends = LLAMACPP_BACKENDS[facts.vendor] if candidate.engine == "llamacpp" else ("",)
+        backends: tuple[str, ...] = ("",)
+        if candidate.engine == "llamacpp":
+            backends = LLAMACPP_BACKENDS[facts.vendor]
+        elif candidate.engine == "basalt":
+            backends = ("basalt",)
         tries = [(candidate.engine, backend, item.tokens) for backend in backends]
         if item is largest and facts.vendor in MAGNITUDE_VENDORS:
             # The load test fills each session, so the tokens must be a size that Magnitude has.
@@ -504,13 +557,15 @@ def make_plan(
                     quant=candidate.quant,
                     model_file=candidate.name,
                     option=option,
+                    repo=candidate.repo,
+                    revision=candidate.revision,
                 )
             )
     if steps:
-        gguf_tested = [i.candidate for i in chosen if i.candidate.engine == "llamacpp"]
+        files = [i.candidate for i in chosen if i.candidate.engine != "vllm"]
         # With one quant there is nothing to choose between: it stays, also when it fails.
-        downloads = [c.quant for c in gguf_tested if not c.local] if len(gguf_tested) > 1 else []
-        on_server = [c.quant for c in candidates if c.local and c.engine == "llamacpp"]
+        downloads = [_file_name(c) for c in files if not c.local] if len(files) > 1 else []
+        on_server = [_file_name(c) for c in candidates if c.local and c.engine != "vllm"]
         text = "Start the best option."
         if downloads:
             text = (
@@ -523,6 +578,11 @@ def make_plan(
     if steps:
         notes.append("The AI model is not available to users while autotune runs.")
     return Plan(task_type, sessions, repo, revision, tuple(steps), tuple(skipped), tuple(notes))
+
+
+def _file_name(candidate: Candidate) -> str:
+    """Name a file in the text of the finish step, e.g. ``Q4_K_M`` or ``Basalt NVFP4``."""
+    return f"Basalt {candidate.quant}" if candidate.engine == "basalt" else candidate.quant
 
 
 QUALITY_MARGIN = 0.01  # HumanEval+ is a share: 1 point

@@ -300,6 +300,12 @@ MIGRATIONS: list[str] = [
         ADD COLUMN gpu_bytes BIGINT,    -- GPU memory in use while the model ran
         ADD COLUMN host_bytes BIGINT;   -- system memory of the model's container
     """,
+    # 7: a step can use another repository than its run: Basalt's files have their own (#95).
+    """
+    ALTER TABLE autotune_steps
+        ADD COLUMN repo VARCHAR NOT NULL DEFAULT '',      -- empty: the model of the run
+        ADD COLUMN revision VARCHAR NOT NULL DEFAULT '';
+    """,
 ]
 
 

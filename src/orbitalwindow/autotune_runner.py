@@ -103,6 +103,21 @@ class Ops(Protocol):
         """Save the step's settings as the AI settings and start the AI session with them."""
 
 
+def _with_model(run: dict[str, Any], step: dict[str, Any]) -> dict[str, Any]:
+    """Return a run with the model of one of its steps, which can have its own repository (#95).
+
+    Args:
+        run: The run.
+        step: The step; an empty ``repo`` means the model of the run.
+
+    Returns:
+        The run, with the ``repo`` and the ``revision`` to use for the step.
+    """
+    if not step["repo"]:
+        return run
+    return run | {"repo": step["repo"], "revision": step["revision"]}
+
+
 class Autotuner:
     def __init__(self, db: Database, ops: Ops) -> None:
         """Create the worker; call ``start`` to run it.
@@ -162,6 +177,8 @@ class Autotuner:
             "ORDER BY position LIMIT 1",
             [run["id"]],
         )
+        if step is not None and step["kind"] != "finish":
+            run = _with_model(run, step)
         if step is None:  # a plan always ends with a finish step; this only guards
             self._end(run, None, "The run has no steps left.")
         elif step["kind"] == "download":
@@ -263,12 +280,20 @@ class Autotuner:
             self._finish_benchmark(run, step, steps)
             return
         best = autotune.choose_best(steps, autotune.TASK_TYPES[run["task_type"]], run["priority"])
-        downloaded = [s["model_file"] for s in steps if s["kind"] == "download"]
-        keep = best["model_file"] if best else ""
+        # The files that the run downloaded, for each repository that it used.
+        downloaded: dict[str, list[str]] = {}
+        for item in steps:
+            if item["kind"] == "download" and item["status"] == "done":
+                repo = _with_model(run, item)["repo"]
+                downloaded.setdefault(repo, []).append(item["model_file"])
+        winner = _with_model(run, best) if best else None
+        deleted: list[str] = []
         try:
-            deleted = self._ops.keep_quant(run["repo"], keep, downloaded)
-            if best is not None:
-                self._ops.apply(run, best)
+            for repo, files in downloaded.items():
+                keep = best["model_file"] if winner and winner["repo"] == repo else ""
+                deleted += self._ops.keep_quant(repo, keep, files)
+            if winner is not None:
+                self._ops.apply(winner, best)
         except ValidationError as exc:
             self._set(step, status="failed", error=str(exc)[:1500], finished_at="now")
             self._end(run, best, f"The run could not finish: {exc}")
