@@ -8,7 +8,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
-from ..aisession import GGUF_ENGINES
+from ..aisession import FILE_ENGINES
 from ..fit import CODING_CONTEXT, Estimate, Gpu, Verdict
 from ..gguf import preferred
 from ..users import ValidationError
@@ -132,6 +132,8 @@ def model_format(model) -> str:
     found = model.gguf
     if found is not None:
         parts.append(f"GGUF {found.quant or found.name}")
+    if model.pack is not None:
+        parts.append(f"Basalt {model.pack.quant or model.pack.name}")
     return " + ".join(parts)
 
 
@@ -536,11 +538,11 @@ def ai_page(request: Request) -> RedirectResponse | None:
                             "Gated model: accept its licence on Hugging Face and store a token "
                             "below."
                         ).classes("text-orange-9")
-                    if not info.has_safetensors and not info.gguf:
+                    if not (info.has_safetensors or info.gguf or info.packs):
                         ui.label(
-                            "This model has no safetensors weights (for vLLM) and no GGUF file "
-                            "(for "
-                            "llama.cpp), so the AI session can't use it."
+                            "This model has no safetensors weights (vLLM), no GGUF file "
+                            "(llama.cpp, Magnitude) and no .basalt file (Basalt), so the AI "
+                            "session can't use it."
                         ).classes("text-negative")
                         return
                     options = {}
@@ -554,9 +556,14 @@ def ai_page(request: Request) -> RedirectResponse | None:
                             f"GGUF {label}, {gb(model.bytes)} (llama.cpp, Magnitude)"
                         )
                     engine = await run.io_bound(svc.ai_engine)
+                    for model in info.packs:
+                        label = model.quant or model.name
+                        options[model.name] = f"Basalt {label}, {gb(model.bytes)} (Basalt)"
                     best = preferred(list(info.gguf))
+                    if info.packs and (engine == "basalt" or best is None):
+                        best = info.packs[0]
                     first = (
-                        best.name if best and (engine in GGUF_ENGINES or "" not in options) else ""
+                        best.name if best and (engine in FILE_ENGINES or "" not in options) else ""
                     )
                     choice["gguf"] = first
                     weights = ui.select(options, label="Weights to download", value=first).classes(

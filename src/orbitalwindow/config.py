@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     llamacpp_build: str = "v1.2.0"
     # Magnitude image (ADR 0055): one image for NVIDIA (CUDA) and AMD (Vulkan).
     magnitude_image: str = "magnitudedev/magnitude:0.3.50"
+    # Basalt release (ADR 0056): its image is built on this server from the source.
+    basalt_version: str = "v0.9.0"
     # code-server image that VS Code in the browser is built on (ADR 0040).
     code_server_image: str = "lscr.io/linuxserver/code-server:4.140.0-ls368"
     # Open WebUI image for the AI chat, served on its own port (it can't run under a path).

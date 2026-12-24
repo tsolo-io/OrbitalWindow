@@ -13,16 +13,19 @@ row per start for the history.
 """
 
 import logging
+import os
 import re
+import tarfile
 import threading
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import docker
+import httpx2
 from docker.types import DeviceRequest
 
-from . import magnitude
+from . import basalt, magnitude
 from .config import Settings
 from .db import Database
 from .dockerstate import member_names
@@ -63,6 +66,8 @@ LLAMACPP_BACKENDS = {"nvidia": "cuda", "intel": "intel", "amd": "rocm"}
 AMD_BACKENDS = ("rocm", "vulkan")  # llama.cpp on AMD: the admin chooses (#98)
 # The engines that load a GGUF file; vLLM loads safetensors.
 GGUF_ENGINES = ("llamacpp", "magnitude")
+# The engines that load one chosen file of the model folder (Basalt: its own format).
+FILE_ENGINES = (*GGUF_ENGINES, "basalt")
 LABEL_REPO = "ow.ai.repo"
 LABEL_SESSION = "ow.ai.session"
 # vLLM's tool call parser per model family (config.json ``model_type``). Open WebUI asks the model
@@ -99,15 +104,16 @@ class SessionRequest:
     reasoning_parser: str = ""  # vLLM reasoning parser; empty: thinking stays in the answer
     gpu_vendor: str = "nvidia"  # nvidia: CUDA image; intel: XPU image
     xe_hpg: bool = False  # Intel Arc A-series or Flex: see XE_HPG_NAMES
-    engine: str = "vllm"  # vllm | llamacpp | magnitude
-    model_file: str = ""  # llama.cpp, Magnitude: the GGUF file in the model folder
+    engine: str = "vllm"  # vllm | llamacpp | magnitude | basalt
+    model_file: str = ""  # the GGUF file or Basalt pack in the model folder
     moe_cache_mib: int = 0  # llama.cpp: GPU cache for experts kept in host memory; 0: none
     backend: str = ""  # llama.cpp on AMD: rocm or vulkan; empty: the vendor's default
     render_node: str = ""  # Vulkan: the GPU's render device (/dev/dri/renderD…)
     users: int = DEFAULT_USERS  # requests served at the same time; more wait in a queue
     image: str = ""  # the engine image to use instead of the settings' (a benchmark's, #130)
     revision: str = ""  # the model's commit, kept with the session
-    model_files: tuple[str, ...] = ()  # Magnitude: every part of the GGUF file
+    one_slot: bool = False  # Basalt: the model runs one request at a time
+    model_files: tuple[str, ...] = ()  # Magnitude, Basalt: every part of the file
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -224,6 +230,8 @@ def session_spec(
         return llamacpp_spec(request, settings, api_key, labels)
     if request.engine == "magnitude":
         return magnitude_spec(request, settings, api_key, labels)
+    if request.engine == "basalt":
+        return basalt_spec(request, settings, api_key, labels)
     intel = request.gpu_vendor == "intel"
     return {
         "image": session_image(request, settings),
@@ -302,7 +310,7 @@ def engine_image(settings: Settings, engine: str, vendor: str, backend: str = ""
 
     Args:
         settings: Application settings (the images).
-        engine: ``vllm``, ``llamacpp`` or ``magnitude``.
+        engine: ``vllm``, ``llamacpp``, ``magnitude`` or ``basalt``.
         vendor: The GPU setting.
         backend: The llama.cpp backend; empty for the vendor's default.
 
@@ -313,6 +321,8 @@ def engine_image(settings: Settings, engine: str, vendor: str, backend: str = ""
         return llamacpp_image(settings, vendor, backend)
     if engine == "magnitude":
         return settings.magnitude_image
+    if engine == "basalt":
+        return f"{basalt.IMAGE}:{settings.basalt_version}"
     return settings.vllm_intel_image if vendor == "intel" else settings.vllm_image
 
 
@@ -463,6 +473,49 @@ def magnitude_spec(
     }
 
 
+def basalt_spec(
+    request: SessionRequest, settings: Settings, api_key: str, labels: dict[str, str]
+) -> dict[str, Any]:
+    """Build the ``containers.run`` arguments for a Basalt session.
+
+    Same name, network, port, key and API path as a vLLM session.
+
+    Args:
+        request: What to serve and with which resources (``model_files``: the pack).
+        settings: Application settings.
+        api_key: The key clients must send.
+        labels: The container labels.
+
+    Returns:
+        Keyword arguments for ``client.containers.run``.
+    """
+    return basalt.spec(
+        session_image(request, settings),
+        f"{settings.models_dir}/{request.repo}",
+        request.model_files or (request.model_file,),
+        request.gpu_index,
+        basalt.config(
+            request.model_file,
+            request.repo,
+            request.context,
+            request.users,
+            PORT,
+            slots=not request.one_slot,
+        ),
+        api_key,
+        PORT,
+        settings.tz,
+    ) | {
+        "name": CONTAINER,
+        "hostname": CONTAINER,
+        "detach": True,
+        "labels": labels,
+        "network": NETWORK,
+        "security_opt": ["no-new-privileges"],
+        "restart_policy": {"Name": "no"},
+    }
+
+
 def ensure_network(client: docker.DockerClient) -> Any:
     """Return the session network ``ow-ai``, creating it if needed (internal: no internet).
 
@@ -532,7 +585,7 @@ class SessionChoice:
     They are autotune's options (#122), or the settings of a benchmark (#130).
     """
 
-    engine: str  # vllm | llamacpp | magnitude
+    engine: str  # vllm | llamacpp | magnitude | basalt
     backend: str  # llama.cpp on AMD: rocm | vulkan; otherwise ignored
     model_file: str  # the GGUF file; "" for vLLM
     users: int  # sessions at the same time
@@ -846,10 +899,10 @@ class AiSessions:
         join_network(network, (container,))
 
     def _ensure_image(self, image: str) -> None:
-        """Pull the vLLM image unless it is already there (it is large: tens of GB).
+        """Pull the engine's image (build Basalt's) unless it is there. It can be tens of GB.
 
         Args:
-            image: The vLLM image of the session.
+            image: The image of the session.
 
         Raises:
             ValidationError: If it can't be pulled.
@@ -857,8 +910,46 @@ class AiSessions:
         try:
             self._client.images.get(image)
         except docker.errors.ImageNotFound:
+            if image.startswith(f"{basalt.IMAGE}:"):
+                self._build_basalt(image)
+                return
             log.info("pulling %s", image)
             try:
                 self._client.images.pull(image)
             except docker.errors.DockerException as exc:
                 raise ValidationError(f"Could not pull {image}: {exc}") from exc
+
+    def _build_basalt(self, image: str) -> None:
+        """Build Basalt's image from the source of its release (some minutes, one time).
+
+        Args:
+            image: ``ow-basalt:<release>``.
+
+        Raises:
+            ValidationError: If the source can't be fetched or the build fails.
+        """
+        url = basalt.SOURCE_URL.format(version=image.partition(":")[2])
+        log.info("building %s from %s", image, url)
+        # The build starts one compiler per CPU that it sees: fewer when there is little memory.
+        memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        cpus = max(min(os.cpu_count() or 1, memory // basalt.BUILD_JOB_BYTES), 1)
+        try:
+            response = httpx2.get(url, follow_redirects=True, timeout=120.0)
+            response.raise_for_status()
+            context = basalt.build_context(response.content)
+        except (httpx2.HTTPError, tarfile.TarError, OSError) as exc:
+            raise ValidationError(f"Could not get the source of Basalt: {exc}") from exc
+        try:
+            for line in self._client.api.build(
+                fileobj=context,
+                custom_context=True,
+                tag=image,
+                rm=True,
+                forcerm=True,
+                decode=True,
+                container_limits={"cpusetcpus": f"0-{cpus - 1}"},
+            ):
+                if "error" in line:
+                    raise ValidationError(f"Could not build {image}: {line['error'][-1000:]}")
+        except docker.errors.DockerException as exc:
+            raise ValidationError(f"Could not build {image}: {exc}") from exc

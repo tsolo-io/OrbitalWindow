@@ -58,7 +58,7 @@ def test_start_with_an_option(service, two_quants, monkeypatch):
     assert command[command.index("--parallel") + 1] == "2"
     assert command[command.index("--ctx-size") + 1] == str(2 * 16384)
     assert service.ai_engine() == "vllm"  # unchanged until the best option is applied
-    with pytest.raises(ValidationError, match="no GGUF file other.gguf"):
+    with pytest.raises(ValidationError, match="no model file other.gguf"):
         service.start_ai_session(
             "autotune",
             "Qwen/Qwen3-8B-GGUF",

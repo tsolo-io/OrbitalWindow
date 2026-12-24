@@ -17,7 +17,12 @@ GPU_OPTIONS = {
     "intel": "Intel",
     "none": "None (no GPU, for testing only)",
 }
-ENGINE_OPTIONS = {"vllm": "vLLM", "llamacpp": "llama.cpp", "magnitude": "Magnitude"}
+ENGINE_OPTIONS = {
+    "vllm": "vLLM",
+    "llamacpp": "llama.cpp",
+    "magnitude": "Magnitude",
+    "basalt": "Basalt (NVIDIA RTX 50 series only)",
+}
 AMD_BACKEND_OPTIONS = {"rocm": "ROCm", "vulkan": "Vulkan"}
 
 
@@ -70,7 +75,9 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                     "larger models fit) and runs on NVIDIA, Intel and AMD GPUs. Magnitude also "
                     "loads GGUF models. It is made for models that are larger than the GPU memory, "
                     "and reads long prompts faster there. It runs on NVIDIA and AMD GPUs, and it "
-                    "has no code completion for editors."
+                    "has no code completion for editors. Basalt is fast on NVIDIA Blackwell GPUs "
+                    "(RTX 50 series), also for models that are larger than the GPU memory. "
+                    "It loads only .basalt models."
                 ).classes("text-caption text-grey-7")
                 ui.label(
                     "vLLM does not work on Intel GPUs: on an Arc A770 a longer chat hangs the GPU. "

@@ -10,7 +10,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
-from ..aisession import GGUF_ENGINES
+from ..aisession import FILE_ENGINES
 from ..autotune import BACKEND_LABELS
 from ..benchmarks import BenchmarkSettings, quant_of, task_results
 from ..users import ValidationError
@@ -96,7 +96,7 @@ def settings_text(row: dict[str, Any]) -> str:
         return "–"
     share = f" · {row['gpu_share']:.0%}" if row["gpu_share"] else ""
     if row.get("engine"):  # not known for older benchmarks (#130)
-        quant = quant_of(row["model_file"]) if row["engine"] in GGUF_ENGINES else "safetensors"
+        quant = quant_of(row["model_file"]) if row["engine"] in FILE_ENGINES else "safetensors"
         run_text = f" · autotune run {row['autotune_run']}" if row.get("autotune_run") else ""
         return (
             f"{BACKEND_LABELS.get(row['backend'], row['backend'])} · {quant} · "
