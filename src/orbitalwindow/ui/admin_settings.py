@@ -69,8 +69,8 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                     "many people fast on NVIDIA GPUs. llama.cpp loads GGUF models (compressed, so "
                     "larger models fit) and runs on NVIDIA, Intel and AMD GPUs. Magnitude also "
                     "loads GGUF models. It is made for models that are larger than the GPU memory, "
-                    "and reads long prompts faster there. It runs on NVIDIA and AMD GPUs, and it has "
-                    "no code completion for editors."
+                    "and reads long prompts faster there. It runs on NVIDIA and AMD GPUs, and it "
+                    "has no code completion for editors."
                 ).classes("text-caption text-grey-7")
                 ui.label(
                     "vLLM does not work on Intel GPUs: on an Arc A770 a longer chat hangs the GPU. "
