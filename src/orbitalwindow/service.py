@@ -73,6 +73,7 @@ from .desktops import (
 )
 from .disk import HostSpace
 from .disk import Usage as DiskUsage
+from .dockerstate import LOST_CONTACT, lost_contact
 from .downloads import Downloader
 from .files import FileManagers, files_container_name
 from .fim import FimSupport
@@ -176,6 +177,7 @@ class Service:
         self.autotune = Autotuner(self.db, AutotuneOps(self, client))
         self.backups = Backups(client, settings, self.db)
         self._reconcile_stop = threading.Event()
+        self.docker_lost_contact = False  # found by the reconcile loop (#133)
 
     # --- startup -----------------------------------------------------------------------------
 
@@ -263,11 +265,19 @@ class Service:
         """
         while True:
             try:
+                self.check_docker_contact()
                 reconcile(self)
             except Exception:
                 log.exception("reconcile failed")
             if self._reconcile_stop.wait(self.settings.reconcile_seconds):
                 return
+
+    def check_docker_contact(self) -> None:
+        """Check that Docker still reaches the running containers; the status page shows it."""
+        lost = lost_contact(self.client, self.settings.service_container)
+        if lost and not self.docker_lost_contact:
+            log.error(LOST_CONTACT)
+        self.docker_lost_contact = lost
 
     # --- login -------------------------------------------------------------------------------
 

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 import docker
 
 from .desktops import LABEL_MANAGED, LABEL_ROLE, LABEL_USER
+from .dockerstate import member_names
 
 if TYPE_CHECKING:
     from .service import Service
@@ -39,7 +40,10 @@ def reconcile(svc: Service, now: datetime | None = None) -> None:
     client = svc.client
     users = {u["name"]: u for u in svc.db.all("SELECT id, name, disabled FROM users")}
 
-    for container in client.containers.list(all=True, filters={"label": f"{LABEL_MANAGED}=true"}):
+    # ignore_removed: after a containerd failure Docker can list containers that are gone (#133).
+    for container in client.containers.list(
+        all=True, filters={"label": f"{LABEL_MANAGED}=true"}, ignore_removed=True
+    ):
         role = container.labels.get(LABEL_ROLE)
         if role not in ("desktop", "files"):
             continue
@@ -63,7 +67,7 @@ def reconcile(svc: Service, now: datetime | None = None) -> None:
         name = (net.attrs.get("Labels") or {}).get(LABEL_USER)
         if name and name not in users:
             net.reload()
-            for container in net.containers:
+            for container in member_names(net):
                 with contextlib.suppress(docker.errors.APIError):
                     net.disconnect(container, force=True)
             try:

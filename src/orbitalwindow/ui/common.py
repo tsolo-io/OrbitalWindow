@@ -20,6 +20,7 @@ from nicegui import ui
 
 from ..auth import COOKIE_NAME, SessionUser
 from ..brand.brand_ui import NavItem, page_frame
+from ..dockerstate import LOST_CONTACT
 from ..service import Service
 
 log = logging.getLogger(__name__)
@@ -182,7 +183,8 @@ def frame(auth: PageAuth, title: str) -> Iterator[ui.column]:
     """The Tsolo brand frame of a logged-in page: header with navigation, content and footer.
 
     Use it as ``with frame(auth, title):`` and build the page inside the block. Admins also get
-    the "Admin" menu, and the backup warning above the content when there is one.
+    the "Admin" menu, and above the content the Docker error (#133) and the backup warning, when
+    there is one.
 
     Args:
         auth: Session of the page.
@@ -208,10 +210,19 @@ def frame(auth: PageAuth, title: str) -> Iterator[ui.column]:
         ):
             post_button("Log out", "/auth/logout", icon="logout")
 
+    lost = auth.user.is_admin and service().docker_lost_contact
     warning = service().backups.warning() if auth.user.is_admin else None
 
     def banner() -> None:
-        """The backup warning above the content."""
+        """The Docker error or the backup warning above the content."""
+        if lost:
+            with ui.row().classes(
+                "w-full items-center gap-2 px-4 py-2 rounded-borders bg-red-1 text-red-10"
+            ):
+                ui.icon("error")
+                ui.label(LOST_CONTACT)
+        if not warning:
+            return
         with ui.row().classes(
             "w-full items-center gap-2 px-4 py-2 rounded-borders bg-orange-1 text-orange-10"
         ):
@@ -219,7 +230,8 @@ def frame(auth: PageAuth, title: str) -> Iterator[ui.column]:
             ui.label(warning or "")
             ui.link("Backups", "/admin/backups")
 
-    with page_frame(title, nav=nav, actions=actions, banner=banner if warning else None) as content:
+    message = banner if lost or warning else None
+    with page_frame(title, nav=nav, actions=actions, banner=message) as content:
         yield content
 
 

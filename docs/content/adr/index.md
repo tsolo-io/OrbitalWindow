@@ -67,3 +67,4 @@ Status is one of *proposed*, *accepted*, *superseded by NNNN*.
 | [0051](0051-tsolo-brand-page-frame.md) | The Tsolo brand gives the page frame | proposed |
 | [0052](0052-llama-cpp-context-for-each-user.md) | llama.cpp: tokens for each session, not one shared cache | proposed |
 | [0053](0053-ai-autotune.md) | AI autotune: task types, a plan to approve, and steps that download and run | proposed |
+| [0054](0054-keep-containerd-running.md) | Automatic updates do not restart containerd, and the web pages do not need the health check | proposed |

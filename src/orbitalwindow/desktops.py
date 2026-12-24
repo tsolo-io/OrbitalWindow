@@ -26,6 +26,7 @@ from docker.types import DeviceRequest, EndpointConfig
 from .addons import Addon
 from .config import Settings
 from .db import Database
+from .dockerstate import member_names
 from .terminal import ShellTarget, stop_session
 from .userenv import LABEL_ENV, NAMES_VAR, RESERVED, env_hash
 
@@ -362,7 +363,9 @@ class Desktops:
         """
         result: dict[str, DesktopState] = {}
         for container in self._client.containers.list(
-            all=True, filters={"label": [f"{LABEL_MANAGED}=true", f"{LABEL_ROLE}=desktop"]}
+            all=True,
+            filters={"label": [f"{LABEL_MANAGED}=true", f"{LABEL_ROLE}=desktop"]},
+            ignore_removed=True,
         ):
             user = container.labels.get(LABEL_USER)
             if user:
@@ -559,7 +562,7 @@ class Desktops:
             container: Name of the container to connect.
         """
         network.reload()
-        if any(c.name == container for c in network.containers):
+        if container in member_names(network):
             return
         try:
             network.connect(container)
@@ -577,12 +580,27 @@ class Desktops:
             if net.name != network_name(name):
                 continue
             net.reload()
-            for container in net.containers:
+            for container in member_names(net):
                 try:
                     net.disconnect(container, force=True)
                 except docker.errors.APIError as exc:
-                    log.warning("disconnect %s from %s: %s", container.name, net.name, exc)
+                    log.warning("disconnect %s from %s: %s", container, net.name, exc)
             net.remove()
+
+    def _has_ssh(self, user: str) -> bool:
+        """Say whether a user's desktop has SSH access.
+
+        Args:
+            user: OrbitalWindow user name.
+
+        Returns:
+            True when the desktop has the labels of the SSH gateway; False without a desktop.
+        """
+        try:
+            desktop = self._client.containers.get(container_name(user))
+        except docker.errors.NotFound:
+            return False
+        return "sshpiper.username" in desktop.labels
 
     def ensure_traefik_connected(self) -> int:
         """Reconnect Traefik to every user network (desktop or file manager) that has a member.
@@ -596,19 +614,23 @@ class Desktops:
         traefik = self._settings.traefik_container
         for net in self._client.networks.list(filters={"label": f"{LABEL_MANAGED}=true"}):
             net.reload()
-            names = {c.name for c in net.containers}
+            names = member_names(net)
             user = net.attrs.get("Labels", {}).get(LABEL_USER)
             if user and names - {traefik} and traefik not in names:
                 self._connect_traefik(net)
                 fixed += 1
             # sshpiper only on desktop networks whose desktop has SSH access.
             sshpiper = self._settings.sshpiper_container
-            if user and net.name == network_name(user) and sshpiper not in names:
-                desktop = next((c for c in net.containers if c.name == container_name(user)), None)
-                if desktop is not None and "sshpiper.username" in desktop.labels:
-                    try:
-                        self._connect(net, sshpiper)
-                        fixed += 1
-                    except docker.errors.APIError as exc:
-                        log.warning("could not connect %s to %s: %s", sshpiper, net.name, exc)
+            if (
+                user
+                and net.name == network_name(user)
+                and sshpiper not in names
+                and container_name(user) in names
+                and self._has_ssh(user)
+            ):
+                try:
+                    self._connect(net, sshpiper)
+                    fixed += 1
+                except docker.errors.APIError as exc:
+                    log.warning("could not connect %s to %s: %s", sshpiper, net.name, exc)
         return fixed

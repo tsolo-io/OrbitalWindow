@@ -96,6 +96,7 @@ nav = [
     { "0051 Tsolo brand page frame" = "adr/0051-tsolo-brand-page-frame.md" },
     { "0052 llama.cpp tokens for each session" = "adr/0052-llama-cpp-context-for-each-user.md" },
     { "0053 AI autotune" = "adr/0053-ai-autotune.md" },
+    { "0054 Keep containerd running" = "adr/0054-keep-containerd-running.md" },
   ] },
 ]
 

@@ -86,9 +86,7 @@ class FakeClient:
     def __init__(self):
         """Start without containers; the session network exists."""
         self.current, self.runs, self.pulls = None, [], []
-        self.network = SimpleNamespace(
-            name="ow-ai", containers=[], connected=[], reload=lambda: None
-        )
+        self.network = SimpleNamespace(name="ow-ai", attrs={}, connected=[], reload=lambda: None)
         self.network.connect = self.network.connected.append
         self.events = []  # order of creating, connecting to the database network and starting
         self.db_network = SimpleNamespace(connect=lambda c: self.events.append("db"))

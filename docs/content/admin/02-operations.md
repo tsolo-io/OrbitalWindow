@@ -103,6 +103,42 @@ When a release changes the desktop base image (`deploy/image/`), for example to 
 browser terminal, rebuild the desktops (**Desktops → Rebuild**). Users get the new image at their
 next start.
 
+## Updating Docker
+
+A restart of containerd or Docker disturbs every desktop and the AI model. In the worst case
+containerd forgets the running containers: they keep running, but nobody can reach them. So the
+install script stops Ubuntu's automatic updates from restarting them. It writes two files:
+
+- `/etc/needrestart/conf.d/orbitalwindow.conf`: after a library update (such as libc),
+  `needrestart` does not restart `docker` and `containerd` by itself.
+- `/etc/apt/apt.conf.d/52orbitalwindow`: `unattended-upgrades` does not upgrade the packages
+  `containerd`, `docker.io`, `docker-ce` and `runc`, because their upgrade restarts the service.
+
+**You must therefore install the security updates of these packages yourself**, for example once a
+month, at a time when nobody works. This stops all desktops and the AI model:
+
+```bash
+cd /opt/orbitalwindow && make stop
+sudo apt update && sudo apt full-upgrade     # also upgrades Docker, containerd and runc
+sudo reboot                                  # everything then uses the new libraries
+cd /opt/orbitalwindow && make start
+```
+
+Users start their desktops again; the AI model must be started again on the **AI** page.
+
+### Moving Docker's data
+
+Stop Docker **and** containerd before you move `/var`, `/var/lib/docker` or `/var/lib/containerd` to
+another disk, and restart the server after the move:
+
+```bash
+cd /opt/orbitalwindow && make stop
+sudo systemctl stop docker.socket docker containerd
+```
+
+If containerd keeps running, it writes to the old files. At its next restart it reads the copy, which
+is out of date, and most containers cannot start any more.
+
 ## Backup and restore
 
 ### System backups (Backups page)
@@ -191,6 +227,7 @@ that user name, for the rest of the 5 minutes. The block is kept in memory: the 
 | Symptom | Check |
 |---|---|
 | Web page shows 404/500 for a minute | The service is starting (`make status`, `make logs`). |
+| "Docker lost contact with the running containers" (Server status page, and above every page for administrators) | containerd restarted and does not know the containers any more: `docker exec` fails with `NotFound … in namespace "moby"`, and all containers become *unhealthy*. Restart Docker at a good time (this stops the desktops and the AI model): `sudo systemctl restart containerd docker`, then `make start`. If containers still cannot start, `docker logs`, `docker ps -a` and `journalctl -u containerd` show why; see also [Updating Docker](#updating-docker). |
 | A desktop stays "Starting…" | `ow-<user>` in Logs; a desktop is *Running* once its stream server (Selkies) answers, up to a minute after the container starts. |
 | Desktop tab: "websocket disconnected", console "WebSocket connection … failed" (code 1006) | The browser refuses the certificate on the stream connection. After a change of `OW_HOSTNAME` (new certificate), close all OrbitalWindow tabs and accept the certificate again; or trust it on the PC (see Installing → TLS). |
 | Desktop tab: "websocket disconnected" (other cases) | Each desktop start has its own address (`/desktop/<user>/<start id>/`); an open tab moves to the new one by itself once the desktop runs. Otherwise press **Open desktop** again. If it persists, turn on the Traefik access log. |

@@ -210,7 +210,7 @@ class FakeContainer:
 class FakeNetwork:
     def __init__(self):
         """Start without members."""
-        self.name, self.containers, self.connected = "ow-ai", [], []
+        self.name, self.attrs, self.connected = "ow-ai", {"Containers": {}}, []
 
     def reload(self):
         """Nothing to reload."""
@@ -218,7 +218,7 @@ class FakeNetwork:
     def connect(self, name):
         """Record a connection."""
         self.connected.append(name)
-        self.containers.append(SimpleNamespace(name=name))
+        self.attrs["Containers"][name] = {"Name": name}
 
 
 class FakeClient:
@@ -410,12 +410,28 @@ def test_api_key_and_public_setting(service):
     assert service.ai_api_public() and service.ai_api_url() == "https://desk.test/v1"
 
 
+def test_failed_start_removes_its_container(service, model_on_disk, monkeypatch):
+    """When a step after the container start fails, the engine does not stay and block a start."""
+    service.set_ai_api_public("boss", True)
+    error = docker.errors.APIError("404 No such container: ep-6376")
+
+    def fail(network, containers):
+        """Fail as Docker did for the endpoint of a removed container (#133)."""
+        raise error
+
+    monkeypatch.setattr(aisession, "join_network", fail)
+    service.start_ai_session("boss", "Qwen/Qwen3-0.6B", 0, 8192, 0.5)
+    assert service.ai._client.current.removed
+    assert "ep-6376" in service.db.scalar("SELECT error FROM ai_sessions ORDER BY id DESC")
+    monkeypatch.undo()
+
+
 def test_reconcile_reconnects_traefik_for_public_session(service, model_on_disk):
     """After a restart Traefik is reconnected to the session network of a public session."""
     service.set_ai_api_public("boss", True)
     service.start_ai_session("boss", "Qwen/Qwen3-0.6B", 0, 8192, 0.5)
     network = service.ai._client.network
-    network.containers.clear()
+    network.attrs["Containers"].clear()
     network.connected.clear()
     service.ai.ensure_connected()
     assert network.connected == [service.settings.traefik_container]

@@ -194,7 +194,7 @@ def test_reconcile_removes_orphans(service, users):
         Returns:
             A MagicMock network with managed labels and no containers.
         """
-        return MagicMock(attrs={"Labels": {"ow.managed": "true", "ow.user": user}}, containers=[])
+        return MagicMock(attrs={"Labels": {"ow.managed": "true", "ow.user": user}})
 
     ghost_net, live_net = net("ghost"), net("user1")
     service.client.containers.list.return_value = [orphan, disabled, alive]

@@ -301,6 +301,12 @@ mkdir -p "$INSTALL_DIR"
 cp -a "$download/deploy/." "$INSTALL_DIR/"
 ok "Deploy files in $INSTALL_DIR"
 
+if note=$(sh "$INSTALL_DIR/scripts/keep-docker-running.sh"); then
+  ok "$note"
+else
+  warn "Could not stop automatic updates from restarting Docker; see 'Updating Docker' in the admin guide."
+fi
+
 if [[ $update == 0 ]]; then
   (umask 077 && cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env")
   admin_password=$(head -c 18 /dev/urandom | base64 | tr '+/' '-_')

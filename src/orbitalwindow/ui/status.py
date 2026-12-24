@@ -13,6 +13,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
+from ..dockerstate import LOST_CONTACT
 from ..hoststats import (
     GPU_CHIP_LABELS,
     ChipTemp,
@@ -114,6 +115,10 @@ def status_page(request: Request) -> RedirectResponse | None:
                 """
                 body.clear()
                 with body:
+                    if svc.docker_lost_contact:
+                        with ui.card().classes("w-full border-l-4 border-negative"):
+                            ui.label("Desktops and AI are not available").classes("text-h6")
+                            ui.label(LOST_CONTACT)
                     if current is None:
                         with ui.card().classes("w-full border-l-4 border-negative"):
                             ui.label("Server figures are not available").classes("text-h6")

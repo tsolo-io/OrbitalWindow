@@ -23,6 +23,7 @@ from docker.types import DeviceRequest
 
 from .config import Settings
 from .db import Database
+from .dockerstate import member_names
 from .users import ValidationError
 
 log = logging.getLogger(__name__)
@@ -411,7 +412,7 @@ def join_network(network: Any, containers: tuple[str, ...]) -> None:
         containers: Container names.
     """
     network.reload()
-    present = {member.name for member in network.containers}
+    present = member_names(network)
     for name in containers:
         if name in present:
             continue
@@ -623,11 +624,13 @@ class AiSessions:
             api_key: The key clients must send.
             session_id: The session's database id.
         """
+        started = False
         try:
             network = self._ensure_network()
             spec = session_spec(request, self._settings, api_key, session_id)
             image = spec.pop("image")
             self._ensure_image(image)
+            started = True
             self._client.containers.run(image, **spec)
             if request.public:
                 self._connect(network, self._settings.traefik_container)
@@ -639,8 +642,19 @@ class AiSessions:
                 "WHERE id = ?",
                 [f"The AI session could not start: {exc}", session_id],
             )
+            if started:
+                self._remove_failed()
         finally:
             self._launching = None
+
+    def _remove_failed(self) -> None:
+        """Remove the container of a failed start; it would block the next start."""
+        try:
+            container = self._container()
+            if container is not None:
+                container.remove(force=True)
+        except docker.errors.DockerException as exc:
+            log.warning("could not remove the AI session that failed to start: %s", exc)
 
     def stop(self) -> str | None:
         """Stop and remove the session container.

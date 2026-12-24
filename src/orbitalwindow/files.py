@@ -24,6 +24,7 @@ import yaml
 
 from .config import Settings
 from .desktops import LABEL_MANAGED, LABEL_ROLE, LABEL_USER
+from .dockerstate import member_names
 
 log = logging.getLogger(__name__)
 
@@ -353,7 +354,7 @@ class FileManagers:
                 if net.name != files_network_name(name):
                     continue
                 net.reload()
-                for container in net.containers:
+                for container in member_names(net):
                     with contextlib.suppress(docker.errors.APIError):
                         net.disconnect(container, force=True)
                 net.remove()
@@ -391,7 +392,7 @@ class FileManagers:
         """
         network.reload()
         traefik = self._settings.traefik_container
-        if any(c.name == traefik for c in network.containers):
+        if traefik in member_names(network):
             return
         try:
             network.connect(traefik)

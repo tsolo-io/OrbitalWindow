@@ -227,7 +227,7 @@ class FakeDocker:
         self.events, self.current = [], None
         self.ai = SimpleNamespace(
             name="ow-ai",
-            containers=[],
+            attrs={},
             reload=lambda: None,
             connect=lambda name: self.events.append(f"ai:{name}"),
         )
