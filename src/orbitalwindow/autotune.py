@@ -52,6 +52,7 @@ BACKEND_LABELS = {
     "vulkan": "llama.cpp Vulkan",
     "cuda": "llama.cpp CUDA",
     "intel": "llama.cpp SYCL",
+    "magnitude": "Magnitude",
     "": "vLLM",
 }
 SAFETENSORS = "safetensors"  # the "quant" of an option that runs the safetensors weights

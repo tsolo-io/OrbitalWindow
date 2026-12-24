@@ -62,6 +62,7 @@ def chat_spec(
     hostname: str,
     tools: bool = True,
     database_url: str = "",
+    engine: str | None = None,
 ) -> dict[str, Any]:
     """Build the ``containers.create`` arguments for Open WebUI.
 
@@ -116,7 +117,7 @@ def chat_spec(
         "ENABLE_API_KEYS": "true",
         "USER_PERMISSIONS_FEATURES_API_KEYS": "true",  # every user, not only admins
         "ENABLE_OLLAMA_API": "false",
-        "OPENAI_API_BASE_URL": f"http://{aisession.CONTAINER}:{aisession.PORT}/v1",
+        "OPENAI_API_BASE_URL": aisession.api_base(engine),
         "OPENAI_API_KEY": api_key,
         # Everyone may use the session's model; there is only one.
         "BYPASS_MODEL_ACCESS_CONTROL": "true",
@@ -205,7 +206,14 @@ class Chat:
         health = container.attrs.get("State", {}).get("Health", {}).get("Status")
         return container.status == "running" and health in ("healthy", None)
 
-    def ensure(self, wanted: bool, api_key: str, hostname: str, tools: bool = True) -> None:
+    def ensure(
+        self,
+        wanted: bool,
+        api_key: str,
+        hostname: str,
+        tools: bool = True,
+        engine: str | None = None,
+    ) -> None:
         """Run Open WebUI while the AI session runs, and remove it otherwise.
 
         A container whose settings changed (a new API key, image, host name or tool calling) is
@@ -216,6 +224,7 @@ class Chat:
             api_key: The AI session's API key.
             hostname: Host name users reach OrbitalWindow on.
             tools: Whether vLLM can call tools for the session's model.
+            engine: The session's engine, which decides the path of its API.
         """
         container = self._container()
         if not wanted:
@@ -225,7 +234,9 @@ class Chat:
             return
         pg.ensure_database(self._settings, DB_NAME, DB_NAME)
         database_url = pg.program_url(self._settings, DB_NAME)
-        spec = chat_spec(self._settings, api_key, self.secret_key(), hostname, tools, database_url)
+        spec = chat_spec(
+            self._settings, api_key, self.secret_key(), hostname, tools, database_url, engine
+        )
         if container is not None:
             if container.labels.get(LABEL_SPEC) != spec["labels"][LABEL_SPEC]:
                 container.remove(force=True)

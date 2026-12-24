@@ -142,7 +142,7 @@ def gateway_spec(
     return kwargs
 
 
-def session_model(repo: str, api_key: str) -> dict[str, Any]:
+def session_model(repo: str, api_key: str, engine: str | None = None) -> dict[str, Any]:
     """Return how the gateway reaches the AI session's model.
 
     The id changes with the model and the session's key, so a new session replaces the entry.
@@ -150,17 +150,19 @@ def session_model(repo: str, api_key: str) -> dict[str, Any]:
     Args:
         repo: The model id the session serves.
         api_key: The session's API key.
+        engine: The session's engine, which decides the path of its API.
 
     Returns:
         The ``/model/new`` request body.
     """
-    digest = hashlib.sha256(f"{repo}\0{api_key}".encode()).hexdigest()[:12]
+    base = aisession.api_base(engine)
+    digest = hashlib.sha256(f"{repo}\0{api_key}\0{base}".encode()).hexdigest()[:12]
     return {
         "model_name": repo,
         "litellm_params": {
             # openai/: an OpenAI-compatible server, for chat and /v1/completions (FIM) alike.
             "model": f"openai/{repo}",
-            "api_base": f"http://{aisession.CONTAINER}:{aisession.PORT}/v1",
+            "api_base": base,
             "api_key": api_key,
         },
         "model_info": {"id": MODEL_ID_PREFIX + digest},

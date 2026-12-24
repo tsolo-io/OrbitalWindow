@@ -75,7 +75,7 @@ class BenchmarkSettings:
     @property
     def quant(self) -> str:
         """Return the quant for the pages, for example ``Q4_K_M``; "safetensors" for vLLM."""
-        if self.choice.engine != "llamacpp":
+        if self.choice.engine not in aisession.GGUF_ENGINES:
             return "safetensors"
         return quant_of(self.choice.model_file)
 
@@ -321,7 +321,7 @@ class Benchmarker:
                 sessions=state.sessions,
             )
             try:
-                self._launch_generate(row)
+                self._launch_generate(row, state.engine)
             except docker.errors.DockerException as exc:
                 self._fail(row["id"], f"The benchmark could not start: {exc}")
             return
@@ -362,16 +362,17 @@ class Benchmarker:
             or 0
         )
 
-    def _launch_generate(self, row: dict[str, Any]) -> None:
+    def _launch_generate(self, row: dict[str, Any], engine: str | None = None) -> None:
         """Start the generating container.
 
         Args:
             row: The benchmark.
+            engine: The session's engine, which decides the path of its API.
         """
         folder = self.folder(row["id"])
         folder.mkdir(parents=True, exist_ok=True)
         self.ensure_image()
-        base_url = f"http://{aisession.CONTAINER}:{aisession.PORT}/v1"
+        base_url = aisession.api_base(engine)
         self._client.containers.run(
             BENCH_IMAGE,
             ["python", "/opt/bench/runner.py", row["suite"], row["repo"], base_url, MOUNT],

@@ -70,7 +70,7 @@ def option_text(step: dict[str, Any]) -> str:
     Returns:
         For example ``llama.cpp Vulkan, Q4_K_M, 131,072 tokens per session, 2 sessions``.
     """
-    backend = BACKEND_LABELS.get(step["backend"] if step["engine"] == "llamacpp" else "", "")
+    backend = BACKEND_LABELS.get("" if step["engine"] == "vllm" else step["backend"], "")
     return (
         f"{backend}, {step['quant']}, {step['tokens'] or 0:,} tokens per session, "
         f"{step['sessions']} sessions"

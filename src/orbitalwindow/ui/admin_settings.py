@@ -17,7 +17,7 @@ GPU_OPTIONS = {
     "intel": "Intel",
     "none": "None (no GPU, for testing only)",
 }
-ENGINE_OPTIONS = {"vllm": "vLLM", "llamacpp": "llama.cpp"}
+ENGINE_OPTIONS = {"vllm": "vLLM", "llamacpp": "llama.cpp", "magnitude": "Magnitude"}
 AMD_BACKEND_OPTIONS = {"rocm": "ROCm", "vulkan": "Vulkan"}
 
 
@@ -67,7 +67,10 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                     "The program that runs the AI session. vLLM loads safetensors models and "
                     "serves "
                     "many people fast on NVIDIA GPUs. llama.cpp loads GGUF models (compressed, so "
-                    "larger models fit) and runs on NVIDIA, Intel and AMD GPUs."
+                    "larger models fit) and runs on NVIDIA, Intel and AMD GPUs. Magnitude also "
+                    "loads GGUF models. It is made for models that are larger than the GPU memory, "
+                    "and reads long prompts faster there. It runs on NVIDIA and AMD GPUs, and it has "
+                    "no code completion for editors."
                 ).classes("text-caption text-grey-7")
                 ui.label(
                     "vLLM does not work on Intel GPUs: on an Arc A770 a longer chat hangs the GPU. "
@@ -75,7 +78,7 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                 ).classes("text-caption text-orange-9")
                 ui.label(
                     "Applies when the AI session is next started. Each engine needs its own model "
-                    "format: download a GGUF version of a model for llama.cpp."
+                    "format: download a GGUF version of a model for llama.cpp or Magnitude."
                 ).classes("text-caption text-grey-7")
                 amd_backend = ui.select(
                     AMD_BACKEND_OPTIONS,

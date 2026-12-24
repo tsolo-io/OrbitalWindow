@@ -8,6 +8,7 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
+from ..aisession import GGUF_ENGINES
 from ..fit import CODING_CONTEXT, Estimate, Gpu, Verdict
 from ..gguf import preferred
 from ..users import ValidationError
@@ -549,11 +550,13 @@ def ai_page(request: Request) -> RedirectResponse | None:
                         )
                     for model in info.gguf:
                         label = model.quant or model.name
-                        options[model.name] = f"GGUF {label}, {gb(model.bytes)} (llama.cpp)"
+                        options[model.name] = (
+                            f"GGUF {label}, {gb(model.bytes)} (llama.cpp, Magnitude)"
+                        )
                     engine = await run.io_bound(svc.ai_engine)
                     best = preferred(list(info.gguf))
                     first = (
-                        best.name if best and (engine == "llamacpp" or "" not in options) else ""
+                        best.name if best and (engine in GGUF_ENGINES or "" not in options) else ""
                     )
                     choice["gguf"] = first
                     weights = ui.select(options, label="Weights to download", value=first).classes(
