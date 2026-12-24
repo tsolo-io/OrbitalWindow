@@ -53,7 +53,7 @@ class AutotuneOps:
         Args:
             repo: The model.
             revision: The plan's commit.
-            model_file: The quant's GGUF file.
+            model_file: The quant's GGUF file; "" for the safetensors weights.
 
         Returns:
             The download id.
@@ -62,15 +62,16 @@ class AutotuneOps:
             ValidationError: When the quant can't be found or does not fit on the disk.
         """
         info = self._svc.hub.inspect(repo, revision, self._svc.hf_token())
-        chosen = info.gguf_model(model_file)
+        chosen = info.gguf_model(model_file) if model_file else None
+        size = chosen.bytes if chosen else info.total_bytes
         free = self._svc.models.space().free
-        if chosen.bytes > free:
+        if size > free:
             raise ValidationError(
-                f"{model_file} needs {chosen.bytes / 1024**3:.1f} GB, {free / 1024**3:.1f} GB is "
+                f"{model_file or repo} needs {size / 1024**3:.1f} GB, {free / 1024**3:.1f} GB is "
                 "free."
             )
         download_id = self._svc.downloads.queue(info, ACTOR, chosen)
-        self._svc.db.audit(ACTOR, "ai.download", repo, f"{info.revision} {chosen.name}")
+        self._svc.db.audit(ACTOR, "ai.download", repo, f"{info.revision} {model_file}".strip())
         return download_id
 
     def download(self, download_id: int) -> dict[str, Any] | None:
@@ -259,14 +260,12 @@ class AutotuneOps:
             run: The run.
             step: The best run step.
         """
-        svc = self._svc
-        values: dict[str, Any] = {"ai_engine": step["engine"]}
-        if svc.desktops.gpu_vendor().value == "amd" and step["backend"] in aisession.AMD_BACKENDS:
-            values["amd_backend"] = step["backend"]
-        svc.update_settings(ACTOR, values)
-        svc.db.set_setting("ai_users", str(step["sessions"]))
-        svc.db.audit(ACTOR, "ai.users", detail=str(step["sessions"]))
-        if step["engine"] == "llamacpp" and step["model_file"]:
-            # The folder can keep other quants: a start from the AI page loads this one.
-            svc._local_model(run["repo"]).choose_gguf(step["model_file"])
+        if run.get("benchmark_id"):  # exactly as the benchmark ran, with its GPU share (#130)
+            self._svc.start_benchmark_settings(ACTOR, run["benchmark_id"])
+            return
+        self._svc.save_ai_choice(
+            ACTOR,
+            run["repo"],
+            SessionChoice(step["engine"], step["backend"], step["model_file"], step["sessions"]),
+        )
         self.start(run, step)

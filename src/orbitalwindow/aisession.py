@@ -101,6 +101,8 @@ class SessionRequest:
     backend: str = ""  # llama.cpp on AMD: rocm or vulkan; empty: the vendor's default
     render_node: str = ""  # llama.cpp with Vulkan: the GPU's render device (/dev/dri/renderD…)
     users: int = DEFAULT_USERS  # requests served at the same time; more wait in a queue
+    image: str = ""  # the engine image to use instead of the settings' (a benchmark's, #130)
+    revision: str = ""  # the model's commit, kept with the session
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -155,6 +157,23 @@ def reasoning_parser(config: dict[str, Any], template: str) -> str:
     return ""
 
 
+def session_image(request: SessionRequest, settings: Settings) -> str:
+    """Return the engine image of a session.
+
+    Args:
+        request: What to serve and with which resources.
+        settings: Application settings (the images).
+
+    Returns:
+        The image that the request names, else the one from the settings for its engine and GPU.
+    """
+    if request.image:
+        return request.image
+    if request.engine == "llamacpp":
+        return llamacpp_image(settings, request.gpu_vendor, request.backend)
+    return settings.vllm_intel_image if request.gpu_vendor == "intel" else settings.vllm_image
+
+
 def session_spec(
     request: SessionRequest, settings: Settings, api_key: str, session_id: int
 ) -> dict[str, Any]:
@@ -189,7 +208,7 @@ def session_spec(
         return llamacpp_spec(request, settings, api_key, labels)
     intel = request.gpu_vendor == "intel"
     return {
-        "image": settings.vllm_intel_image if intel else settings.vllm_image,
+        "image": session_image(request, settings),
         "command": [
             f"{MOUNT}/{request.repo}",
             "--served-model-name",
@@ -312,7 +331,7 @@ def llamacpp_spec(
         devices += ["/dev/dri:/dev/dri:rwm", "/dev/kfd:/dev/kfd:rwm"]
         environment["HIP_VISIBLE_DEVICES"] = index
     return {
-        "image": llamacpp_image(settings, request.gpu_vendor, request.backend),
+        "image": session_image(request, settings),
         "command": [
             "--model",
             f"{MOUNT}/{request.repo}/{request.model_file}",
@@ -427,12 +446,16 @@ def join_network(network: Any, containers: tuple[str, ...]) -> None:
 
 @dataclass(frozen=True)
 class SessionChoice:
-    """Settings of an AI session start instead of the AI settings: autotune's options (#122)."""
+    """Settings of an AI session start instead of the AI settings.
+
+    They are autotune's options (#122), or the settings of a benchmark (#130).
+    """
 
     engine: str  # vllm | llamacpp
     backend: str  # llama.cpp on AMD: rocm | vulkan; otherwise ignored
     model_file: str  # the GGUF file; "" for vLLM
     users: int  # sessions at the same time
+    image: str = ""  # the engine image; "" for the one from the settings
 
 
 @dataclass(frozen=True)
@@ -447,6 +470,12 @@ class SessionState:
     started_by: str = ""
     started_at: datetime | None = None
     error: str = ""
+    # The rest of the settings, for a benchmark's row (#130); None for older sessions.
+    engine: str | None = None
+    backend: str | None = None
+    model_file: str | None = None
+    image: str | None = None
+    revision: str | None = None
 
 
 def clean_log(text: str, lines: int = 20) -> str:
@@ -547,6 +576,11 @@ class AiSessions:
             started_by=row["started_by"],
             started_at=row["started_at"],
             error=row["error"] if status == "failed" else "",
+            engine=row.get("engine"),
+            backend=row.get("backend"),
+            model_file=row.get("model_file"),
+            image=row.get("image"),
+            revision=row.get("revision"),
         )
 
     def log_tail(self, lines: int = 20) -> str:
@@ -593,7 +627,8 @@ class AiSessions:
                 container.remove(force=True)  # a failed or stopped one
             session_id = self._db.scalar(
                 "INSERT INTO ai_sessions (repo, gpu_index, context, sessions, gpu_share, public, "
-                "status, started_by) VALUES (?, ?, ?, ?, ?, ?, 'started', ?) RETURNING id",
+                "engine, backend, model_file, image, revision, status, started_by) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started', ?) RETURNING id",
                 [
                     request.repo,
                     request.gpu_index,
@@ -601,6 +636,13 @@ class AiSessions:
                     request.users,
                     request.gpu_share,
                     request.public,
+                    request.engine,
+                    (request.backend or LLAMACPP_BACKENDS.get(request.gpu_vendor, "vulkan"))
+                    if request.engine == "llamacpp"
+                    else "",
+                    request.model_file,
+                    session_image(request, self._settings),
+                    request.revision,
                     actor,
                 ],
             )

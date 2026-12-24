@@ -28,7 +28,7 @@ from typing import Any
 
 import docker
 
-from . import aisession
+from . import aisession, gguf
 from .db import Database
 from .users import ValidationError
 
@@ -59,6 +59,27 @@ class Suite:
     tasks: int
 
 
+@dataclass(frozen=True)
+class BenchmarkSettings:
+    """What a benchmark's model ran with, to start it again (#130)."""
+
+    repo: str
+    revision: str  # the commit, or "main" when it is not known
+    gpu_index: int
+    context: int  # tokens per session
+    gpu_share: float  # vLLM only
+    choice: aisession.SessionChoice
+    missing: tuple[str, ...]  # settings the benchmark did not keep: the AI settings replace them
+    on_server: bool  # the model's files are here
+
+    @property
+    def quant(self) -> str:
+        """Return the quant for the pages, for example ``Q4_K_M``; "safetensors" for vLLM."""
+        if self.choice.engine != "llamacpp":
+            return "safetensors"
+        return quant_of(self.choice.model_file)
+
+
 SUITES = {
     "humaneval": Suite("humaneval", "HumanEval+", 164),
     "mbpp": Suite("mbpp", "MBPP+", 378),
@@ -66,6 +87,19 @@ SUITES = {
 FILES = ("samples.jsonl", "raw.jsonl", "samples_eval_results.json")
 ACTIVE = ("queued", "starting", "generating", "evaluating", "cancelling")
 CONTEXT = 8192  # context of a session started for a benchmark: prompts and answers are short
+
+
+def quant_of(model_file: str) -> str:
+    """Return the quant of a GGUF file.
+
+    Args:
+        model_file: The file's name.
+
+    Returns:
+        For example ``Q4_K_M``; the file's name when it does not say, "" without a file.
+    """
+    models = gguf.group_files([(model_file, 0)])
+    return (models[0].quant if models else "") or model_file
 
 
 def scores(results: dict[str, Any]) -> tuple[int, int, int]:
@@ -276,6 +310,12 @@ class Benchmarker:
                 gpu_index=state.gpu_index,
                 context=state.context,
                 gpu_share=state.gpu_share,
+                engine=state.engine,
+                backend=state.backend,
+                model_file=state.model_file,
+                image=state.image,
+                revision=state.revision,
+                sessions=state.sessions,
             )
             try:
                 self._launch_generate(row)

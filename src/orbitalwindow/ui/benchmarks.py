@@ -11,8 +11,9 @@ from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
 from ..autotune import BACKEND_LABELS
-from ..benchmarks import task_results
-from .common import authenticate, frame, guarded, local_time, service
+from ..benchmarks import BenchmarkSettings, quant_of, task_results
+from ..users import ValidationError
+from .common import PageAuth, authenticate, frame, guarded, local_time, service
 
 COLUMNS = [
     {"name": "repo", "label": "Model", "field": "repo", "align": "left", "sortable": True},
@@ -68,19 +69,93 @@ def settings_text(row: dict[str, Any]) -> str:
         row: The benchmark.
 
     Returns:
-        For example ``GPU 0 · 8,192 tokens · 35 %``; llama.cpp sessions have no GPU share.
+        For example ``llama.cpp Vulkan · Q4_K_M · 16,384 tokens per session · 2 sessions``, or
+        ``GPU 0 · 8,192 tokens · 35 %`` for an older benchmark. llama.cpp has no GPU share.
     """
     if row["gpu_index"] is None:
         return "–"
-    if row.get("autotune_run"):  # autotune knows the whole option (#122)
-        backend = row["autotune_backend"] if row["autotune_engine"] == "llamacpp" else ""
-        return (
-            f"{BACKEND_LABELS.get(backend, backend)} · {row['autotune_quant']} · "
-            f"{row['context']:,} tokens per session · {row['autotune_sessions']} sessions · "
-            f"autotune run {row['autotune_run']}"
-        )
     share = f" · {row['gpu_share']:.0%}" if row["gpu_share"] else ""
+    if row.get("engine"):  # not known for older benchmarks (#130)
+        quant = quant_of(row["model_file"]) if row["engine"] == "llamacpp" else "safetensors"
+        run_text = f" · autotune run {row['autotune_run']}" if row.get("autotune_run") else ""
+        return (
+            f"{BACKEND_LABELS.get(row['backend'], row['backend'])} · {quant} · "
+            f"{row['context']:,} tokens per session · {row['sessions']} sessions{share}{run_text}"
+        )
     return f"GPU {row['gpu_index']} · {row['context']:,} tokens{share}"
+
+
+def run_text(wanted: BenchmarkSettings) -> list[str]:
+    """Say what the Run button does, for its confirmation.
+
+    Args:
+        wanted: The benchmark's settings.
+
+    Returns:
+        One text a line.
+    """
+    choice = wanted.choice
+    share = f", {wanted.gpu_share:.0%} of the GPU memory" if wanted.gpu_share else ""
+    lines = [
+        f"{BACKEND_LABELS.get(choice.backend, choice.backend)}, {wanted.quant}, "
+        f"{wanted.context:,} tokens per session, {choice.users} sessions{share}. These become "
+        "the AI settings."
+    ]
+    if wanted.missing:
+        lines.append(
+            f"This older benchmark did not keep its {', '.join(wanted.missing)}. The AI settings "
+            "of now are used, so the model can differ from the benchmark."
+        )
+    if wanted.on_server:
+        lines.append("This stops the running model for all users.")
+    else:
+        lines.append(
+            "The model's files are no longer on the server. OrbitalWindow makes a plan that "
+            "downloads them first. The running model stops only after you approve the plan and "
+            "the download is complete."
+        )
+    return lines
+
+
+def add_run_button(auth: PageAuth, bench_id: int) -> None:
+    """Add the button that starts a benchmark's model as it ran for the benchmark (#130).
+
+    Args:
+        auth: Session of the page (an AI manager or admin).
+        bench_id: The benchmark.
+    """
+    svc = service()
+
+    async def on_run() -> None:
+        """Ask for confirmation, then start the model or open the plan with its download."""
+        try:
+            wanted = await run.io_bound(svc.benchmark_settings, bench_id)
+            with ui.dialog() as dialog, ui.card():
+                ui.label(f"Run {wanted.repo} as in this benchmark?").classes("text-h6")
+                for line in run_text(wanted):
+                    ui.label(line)
+                with ui.row():
+                    ui.button(
+                        "Run" if wanted.on_server else "Make a plan",
+                        on_click=lambda: dialog.submit(True),
+                    ).props("no-caps")
+                    ui.button("Cancel", on_click=lambda: dialog.submit(False)).props("no-caps flat")
+            if not await dialog:
+                return
+            user = auth.check()  # the page is for every user, so it does not check this right
+            if user is None or not user.can_manage_ai:
+                ui.notify("Only AI managers and admins can run a model.", type="negative")
+                return
+            button.props("loading")
+            plan = await run.io_bound(svc.run_benchmark_settings, auth.user.name, bench_id)
+        except ValidationError as exc:
+            ui.notify(str(exc), type="negative", multi_line=True)
+            return
+        finally:
+            button.props(remove="loading")
+        ui.navigate.to("/ai/autotune" if plan else "/ai")
+
+    button = ui.button("Run", icon="play_arrow", on_click=guarded(auth, on_run)).props("no-caps")
 
 
 @ui.page("/benchmarks")
@@ -160,7 +235,11 @@ def benchmark_report(request: Request, bench_id: int) -> RedirectResponse | None
             if row is None:
                 ui.label("There is no such benchmark.").classes("text-h6")
                 return None
-            ui.label(f"{row['suite_label']}: {row['repo']}").classes("text-h5")
+            with ui.row().classes("w-full items-center"):
+                ui.label(f"{row['suite_label']}: {row['repo']}").classes("text-h5")
+                ui.space()
+                if auth.user.can_manage_ai and row["status"] == "done":
+                    add_run_button(auth, bench_id)
             with ui.card().classes("w-full"):
                 with ui.row().classes("gap-12"):
                     for label, value in (

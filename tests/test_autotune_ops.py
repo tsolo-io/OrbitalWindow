@@ -147,8 +147,10 @@ def finished_run(service, model_file: str = "Qwen3-8B-Q8_0.gguf") -> tuple[int, 
     )
     bench_id = service.db.scalar(
         "INSERT INTO benchmarks (repo, suite, status, total, started_by, gpu_index, context, "
-        "gpu_share, plus_score) VALUES ('Qwen/Qwen3-8B-GGUF', 'humaneval', 'done', 164, "
-        "'autotune', 0, 16384, 0, 0.88) RETURNING id"
+        "gpu_share, plus_score, engine, backend, model_file, image, revision, sessions) VALUES "
+        "('Qwen/Qwen3-8B-GGUF', 'humaneval', 'done', 164, 'autotune', 0, 16384, 0, 0.88, "
+        "'llamacpp', 'vulkan', ?, 'llama:old', 'def456', 2) RETURNING id",
+        [model_file],
     )
     step_id = service.db.scalar(
         "INSERT INTO autotune_steps (run_id, position, kind, status, text, quant, model_file, "
@@ -203,7 +205,8 @@ def test_autotune_results_on_the_pages(service, two_quants):
     from orbitalwindow.ui.benchmarks import settings_text
 
     run_id, step_id = finished_run(service)
-    row = next(r for r in service.list_benchmarks() if r["autotune_run"] == run_id)
+    service.plan_use_settings("boss", step_id)  # a copy of the step: no second row
+    (row,) = service.list_benchmarks()
     assert settings_text(row) == (
         f"llama.cpp Vulkan · Q8_0 · 16,384 tokens per session · 2 sessions · autotune run {run_id}"
     )

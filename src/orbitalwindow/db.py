@@ -266,6 +266,29 @@ MIGRATIONS: list[str] = [
         UNIQUE (run_id, position)
     );
     """,
+    # 5: the full settings of a session and of a benchmark, so a benchmark's model can be started
+    # again as it ran (#130). NULL for older rows; autotune's benchmarks get theirs from its steps.
+    # autotune_runs.benchmark_id: the run only downloads and starts that benchmark's model again.
+    """
+    ALTER TABLE ai_sessions
+        ADD COLUMN engine VARCHAR,      -- vllm | llamacpp
+        ADD COLUMN backend VARCHAR,     -- llama.cpp: rocm | vulkan | cuda | intel; '' for vLLM
+        ADD COLUMN model_file VARCHAR,  -- the GGUF file; '' for vLLM
+        ADD COLUMN image VARCHAR,       -- the engine's container image
+        ADD COLUMN revision VARCHAR;    -- the model's commit; '' when not known
+    ALTER TABLE benchmarks
+        ADD COLUMN engine VARCHAR,
+        ADD COLUMN backend VARCHAR,
+        ADD COLUMN model_file VARCHAR,
+        ADD COLUMN image VARCHAR,
+        ADD COLUMN revision VARCHAR,
+        ADD COLUMN sessions INTEGER;    -- sessions at the same time
+    UPDATE benchmarks SET engine = s.engine, backend = s.backend, model_file = s.model_file,
+        image = s.image, revision = r.revision, sessions = s.sessions
+        FROM autotune_steps s JOIN autotune_runs r ON r.id = s.run_id
+        WHERE s.benchmark_id = benchmarks.id;
+    ALTER TABLE autotune_runs ADD COLUMN benchmark_id INTEGER;
+    """,
 ]
 
 
