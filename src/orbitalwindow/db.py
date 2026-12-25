@@ -289,6 +289,17 @@ MIGRATIONS: list[str] = [
         WHERE s.benchmark_id = benchmarks.id;
     ALTER TABLE autotune_runs ADD COLUMN benchmark_id INTEGER;
     """,
+    # 6: autotune's priority and memory choice, and the memory that a model used (#129).
+    # Runs from before had the rule of "quick"; they had no memory choice (NULL).
+    """
+    ALTER TABLE autotune_runs
+        ADD COLUMN priority VARCHAR NOT NULL DEFAULT 'quick',  -- quick | quality
+        ADD COLUMN memory VARCHAR;      -- gpu | system
+    ALTER TABLE autotune_steps ADD COLUMN host_used_bytes BIGINT;  -- measured; host_bytes: planned
+    ALTER TABLE benchmarks
+        ADD COLUMN gpu_bytes BIGINT,    -- GPU memory in use while the model ran
+        ADD COLUMN host_bytes BIGINT;   -- system memory of the model's container
+    """,
 ]
 
 

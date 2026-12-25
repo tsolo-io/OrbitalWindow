@@ -72,6 +72,9 @@ class Ops(Protocol):
     def gpu_used(self) -> int | None:
         """Return the GPU memory in use now, in bytes."""
 
+    def host_used(self) -> int | None:
+        """Return the system memory that the AI session uses now, in bytes."""
+
     def launch_tests(self, run: dict[str, Any], step: dict[str, Any]) -> None:
         """Start the tests of a run step (``bench/load.py``)."""
 
@@ -229,6 +232,7 @@ class Autotuner:
                 "first_word_seconds": result.first_word_seconds,
                 "session_tokens_per_second": result.session_tokens_per_second,
                 "total_tokens_per_second": result.total_tokens_per_second,
+                "host_used_bytes": self._ops.host_used(),  # after the load test: at its fullest
             }
             if result.errors:
                 failed = f"{result.errors} requests failed in the load test: {result.error}"
@@ -258,7 +262,7 @@ class Autotuner:
         if run["benchmark_id"]:
             self._finish_benchmark(run, step, steps)
             return
-        best = autotune.choose_best(steps, autotune.TASK_TYPES[run["task_type"]])
+        best = autotune.choose_best(steps, autotune.TASK_TYPES[run["task_type"]], run["priority"])
         downloaded = [s["model_file"] for s in steps if s["kind"] == "download"]
         keep = best["model_file"] if best else ""
         try:

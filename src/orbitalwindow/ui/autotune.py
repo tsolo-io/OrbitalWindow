@@ -11,14 +11,15 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
-from ..autotune import BACKEND_LABELS, TASK_TYPES
+from ..autotune import BACKEND_LABELS, MEMORIES, PRIORITIES, TASK_TYPES
 from ..users import ValidationError
-from .benchmarks import percent
+from .benchmarks import memory_text, percent
 from .common import authenticate, frame, guarded, local_time, service
 
 EXPLANATION = (
     "Autotune finds the engine, backend and quant that work best on this server for a task type. "
-    "Give the task type, the sessions at the same time and the model. OrbitalWindow makes a plan "
+    "Give the task type, the sessions at the same time, the model, the priority and the memory "
+    "that the model may use. OrbitalWindow makes a plan "
     "from the GPU, the memory and the disk, and shows its steps with a rough size and time. "
     "Nothing runs before you approve the plan. While it runs, the AI model is not available to "
     "users. At the end, the quants that did not win are deleted and the best option starts."
@@ -32,11 +33,12 @@ RESULT_COLUMNS = [
     {"name": "best", "label": "", "field": "best", "align": "center"},
     {"name": "option", "label": "Option", "field": "option", "align": "left"},
     {"name": "status", "label": "Status", "field": "status", "align": "left"},
+    {"name": "tokens", "label": "Tokens per session", "field": "tokens", "align": "right"},
     {"name": "first", "label": "First word", "field": "first", "align": "right"},
     {"name": "session", "label": "Tokens/s per session", "field": "session", "align": "right"},
     {"name": "total", "label": "Tokens/s total", "field": "total", "align": "right"},
     {"name": "plus", "label": "HumanEval+", "field": "plus", "align": "right"},
-    {"name": "gpu", "label": "GPU memory", "field": "gpu", "align": "right"},
+    {"name": "memory", "label": "Memory used", "field": "memory", "align": "right"},
     {"name": "use", "label": "", "field": "use", "align": "right"},
 ]
 RUN_COLUMNS = [
@@ -115,6 +117,54 @@ def run_summary_text(run_row: dict[str, Any]) -> str:
     return text.strip()
 
 
+def choice_text(run_row: dict[str, Any]) -> str:
+    """Say the priority and the memory that the admin chose for a run.
+
+    Args:
+        run_row: The run, from ``Service.get_autotune``.
+
+    Returns:
+        For example ``Quality: …. GPU memory only.``; empty for a run that only starts a
+        benchmark's model.
+    """
+    if run_row["benchmark_id"]:
+        return ""
+    texts = (PRIORITIES.get(run_row["priority"]), MEMORIES.get(run_row["memory"]))
+    return " ".join(f"{text}." for text in texts if text)
+
+
+def more_tokens_text(run_row: dict[str, Any]) -> str:
+    """Name the tested option with more tokens per session than the best one, if there is one.
+
+    Autotune does not weigh the tokens above the task type's minimum, but an admin can want a
+    longer context more than speed or a point of HumanEval+ (Martin, on #129).
+
+    Args:
+        run_row: The run, from ``Service.get_autotune``.
+
+    Returns:
+        A sentence with the option and its results; empty without such an option.
+    """
+    best = next((s for s in run_row["steps"] if s["id"] == run_row["best_step"]), None)
+    if best is None:
+        return ""
+    longer = [
+        s
+        for s in run_row["steps"]
+        if s["kind"] == "run" and s["status"] == "done" and (s["tokens"] or 0) > best["tokens"]
+    ]
+    if not longer:
+        return ""
+    step = max(longer, key=lambda s: (s["tokens"], s["plus_score"] or 0))
+    return (
+        f"More tokens per session: {option_text(step)} (HumanEval+ {percent(step['plus_score'])}, "
+        f"{number(step['session_tokens_per_second'])} tokens/s per session). The best option has "
+        f"HumanEval+ {percent(best['plus_score'])} and "
+        f"{number(best['session_tokens_per_second'])} tokens/s. To take the longer context, press "
+        "Use these settings on that option."
+    )
+
+
 def step_rows(run_row: dict[str, Any]) -> list[dict[str, Any]]:
     """Return the rows of the steps table.
 
@@ -148,18 +198,18 @@ def result_rows(run_row: dict[str, Any]) -> list[dict[str, Any]]:
     for step in run_row["steps"]:
         if step["kind"] != "run":
             continue
-        gpu = step["gpu_bytes"]
         rows.append(
             {
                 "id": step["id"],
                 "best": "★" if step["id"] == run_row["best_step"] else "",
                 "option": option_text(step),
                 "status": step["status"],
+                "tokens": f"{step['tokens'] or 0:,}",
                 "first": number(step["first_word_seconds"], " s"),
                 "session": number(step["session_tokens_per_second"]),
                 "total": number(step["total_tokens_per_second"]),
                 "plus": percent(step["plus_score"]),
-                "gpu": f"{gpu / 1024**3:.1f} GB" if gpu else "–",
+                "memory": memory_text(step["gpu_bytes"], step["host_used_bytes"]),
                 "can_use": step["status"] == "done" and run_row["status"] in ("done", "cancelled"),
             }
         )
@@ -205,6 +255,12 @@ def autotune_page(request: Request) -> RedirectResponse | None:
                         "Model (Hugging Face repository)",
                         placeholder="unsloth/Qwen3.6-35B-A3B-GGUF",
                     ).classes("min-w-[24rem]")
+                    priority_in = ui.select(PRIORITIES, value="quick", label="Priority").classes(
+                        "min-w-[22rem]"
+                    )
+                    memory_in = ui.select(MEMORIES, value="gpu", label="Memory").classes(
+                        "min-w-[22rem]"
+                    )
                     plan_btn = ui.button("Make a plan", icon="checklist").props("no-caps")
                 task_note = ui.label().classes("text-caption text-grey-7")
 
@@ -268,6 +324,9 @@ def autotune_page(request: Request) -> RedirectResponse | None:
                 run_summary.set_text(text)
                 run_notes.clear()
                 with run_notes:
+                    for note in (choice_text(run_row), more_tokens_text(run_row)):
+                        if note:
+                            ui.label(note).classes("text-body2")
                     if status == "planned" and run_row["steps"]:
                         ui.label(
                             "The AI model is not available to users while autotune runs."
@@ -338,6 +397,8 @@ def autotune_page(request: Request) -> RedirectResponse | None:
                         task_in.value,
                         sessions_in.value,
                         (model_in.value or "").strip(),
+                        priority_in.value,
+                        memory_in.value,
                     )
                 finally:
                     plan_btn.props(remove="loading")

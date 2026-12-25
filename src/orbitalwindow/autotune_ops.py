@@ -119,6 +119,9 @@ class AutotuneOps:
         except ValidationError:
             return None
 
+    def host_used(self) -> int | None:
+        return self._svc.ai.host_memory()
+
     # --- the tests ---------------------------------------------------------------------------
 
     def folder(self, run_id: int, step_id: int) -> Path:

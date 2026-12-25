@@ -23,6 +23,7 @@ COLUMNS = [
     {"name": "status", "label": "Status", "field": "status", "align": "left"},
     {"name": "when", "label": "Run", "field": "when", "align": "left", "sortable": True},
     {"name": "duration", "label": "Took", "field": "duration", "align": "right"},
+    {"name": "memory", "label": "Memory used", "field": "memory", "align": "left"},
     {"name": "settings", "label": "Settings", "field": "settings", "align": "left"},
     {"name": "report", "label": "", "field": "report", "align": "right"},
 ]
@@ -60,6 +61,24 @@ def duration(seconds: float | None) -> str:
         return "–"
     minutes, rest = divmod(int(seconds), 60)
     return f"{minutes} min {rest} s" if minutes else f"{rest} s"
+
+
+def memory_text(gpu_bytes: int | None, host_bytes: int | None) -> str:
+    """Say how much memory a model used.
+
+    Args:
+        gpu_bytes: GPU memory in use while it ran, or None.
+        host_bytes: System memory of the model's container, or None.
+
+    Returns:
+        For example ``29.1 GB GPU + 12.0 GB system``; ``–`` when nothing was measured.
+    """
+    parts = [
+        f"{size / 1024**3:.1f} GB {name}"
+        for size, name in ((gpu_bytes, "GPU"), (host_bytes, "system"))
+        if size is not None
+    ]
+    return " + ".join(parts) or "–"
 
 
 def settings_text(row: dict[str, Any]) -> str:
@@ -202,6 +221,7 @@ def benchmarks_page(request: Request) -> RedirectResponse | None:
                         "status": row["status"],
                         "when": local_time(row["created_at"]),
                         "duration": duration(row["seconds"]),
+                        "memory": memory_text(row["gpu_bytes"], row["host_bytes"]),
                         "settings": settings_text(row),
                     }
                     for row in rows
@@ -251,6 +271,7 @@ def benchmark_report(request: Request, bench_id: int) -> RedirectResponse | None
                             if row["tasks"]
                             else "–",
                         ),
+                        ("Memory used", memory_text(row["gpu_bytes"], row["host_bytes"])),
                     ):
                         with ui.column().classes("gap-0"):
                             ui.label(label).classes("text-caption text-grey-7")

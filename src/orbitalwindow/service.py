@@ -182,6 +182,7 @@ class Service:
             session=lambda: self.ai.state(),
             start_session=self._start_session_for_benchmark,
             api_key=self.ai_api_key,
+            memory=self.ai_session_memory,
         )
         self.downloads = Downloader(client, self.db, self.models, os.getuid(), self.hf_token)
         self.autotune = Autotuner(self.db, AutotuneOps(self, client))
@@ -1192,6 +1193,17 @@ class Service:
         """
         return f"https://{self.public_hostname()}/v1"
 
+    def ai_session_memory(self) -> tuple[int | None, int | None]:
+        """Return the memory that the AI session uses now, for the benchmarks (#129).
+
+        Returns:
+            Bytes in use on its GPU (of all programs), and bytes of system memory of the model's
+            container; None for what can't be read.
+        """
+        index = self.ai.state().gpu_index
+        gpu = next((g for g in self.gpus.stats() if g.index == index), None)
+        return (int(gpu.mem_used) if gpu else None), self.ai.host_memory()
+
     def ai_session(self) -> tuple[SessionState, str]:
         """Return the AI session's state and, while it starts, the end of its log.
 
@@ -1940,6 +1952,8 @@ class Service:
     def autotune_facts(self) -> autotune_mod.Facts:
         """Read what an autotune plan depends on: the GPU, host memory, disk, past speeds.
 
+        The system memory of the model that runs now counts as free: autotune stops it first.
+
         Returns:
             The facts. The GPU is the one with the most memory, as for the AI session.
         """
@@ -1966,10 +1980,13 @@ class Service:
             "AS seconds FROM benchmarks WHERE suite = 'humaneval' AND status = 'done' "
             "AND finished_at > started_at ORDER BY id DESC LIMIT 5) AS recent"
         )
+        host_free = self.host_free()
+        if host_free is not None:
+            host_free += self.ai.host_memory() or 0
         return autotune_mod.Facts(
             vendor=self.desktops.gpu_vendor().value,
             gpu=gpu,
-            host_free=self.host_free(),
+            host_free=host_free,
             disk_free=float(self.models.space().free),
             download_speed=speed,
             humaneval_seconds=float(humaneval) if humaneval else autotune_mod.HUMANEVAL_SECONDS,
@@ -2054,7 +2071,15 @@ class Service:
 
         return estimate
 
-    def plan_autotune(self, actor: str, task_type: str, sessions: Any, repo: str) -> int:
+    def plan_autotune(
+        self,
+        actor: str,
+        task_type: str,
+        sessions: Any,
+        repo: str,
+        priority: str = "quick",
+        memory: str = "gpu",
+    ) -> int:
         """Make and save an autotune plan; it runs only when an admin approves it.
 
         Args:
@@ -2062,16 +2087,20 @@ class Service:
             task_type: A key of ``autotune.TASK_TYPES``.
             sessions: Sessions at the same time.
             repo: The model (Hugging Face repository) as typed.
+            priority: A key of ``autotune.PRIORITIES``.
+            memory: A key of ``autotune.MEMORIES``.
 
         Returns:
             The run id. A plan without run steps can be shown, but not approved.
 
         Raises:
-            ValidationError: For an unknown task type, sessions out of range, a model that can't
-                be found, or while another autotune run is waiting or running.
+            ValidationError: For an unknown task type, priority or memory, sessions out of range,
+                a model that can't be found, or while another autotune run is waiting or running.
         """
         if task_type not in autotune_mod.TASK_TYPES:
             raise ValidationError("Unknown task type.")
+        if priority not in autotune_mod.PRIORITIES or memory not in autotune_mod.MEMORIES:
+            raise ValidationError("Unknown priority or memory.")
         number = _int_in(sessions, MIN_USERS, MAX_USERS, "Sessions at the same time")
         self._refuse_active_autotune()
         info = self.inspect_model(repo)
@@ -2083,13 +2112,25 @@ class Service:
             self._autotune_candidates(info),
             self.autotune_facts(),
             self._autotune_estimator(info, number),
+            priority,
+            memory,
         )
         vendor = self.desktops.gpu_vendor().value
         with self.db.transaction():
             run_id = self.db.scalar(
                 "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, skipped, "
-                "created_by) VALUES (?, ?, ?, ?, 'planned', ?, ?) RETURNING id",
-                [info.repo, info.revision, task_type, number, "\n".join(plan.skipped), actor],
+                "created_by, priority, memory) VALUES (?, ?, ?, ?, 'planned', ?, ?, ?, ?) "
+                "RETURNING id",
+                [
+                    info.repo,
+                    info.revision,
+                    task_type,
+                    number,
+                    "\n".join(plan.skipped),
+                    actor,
+                    priority,
+                    memory,
+                ],
             )
             for position, step in enumerate(plan.steps):
                 option = step.option
@@ -2121,7 +2162,8 @@ class Service:
                         option.host_bytes if option else 0,
                     ],
                 )
-        self.db.audit(actor, "ai.autotune.plan", info.repo, f"{task_type} sessions={number}")
+        detail = f"{task_type} sessions={number} priority={priority} memory={memory}"
+        self.db.audit(actor, "ai.autotune.plan", info.repo, detail)
         return run_id
 
     def _refuse_active_autotune(self, other_than: int | None = None) -> None:
@@ -2334,7 +2376,7 @@ class Service:
         copied = (
             "quant, model_file, engine, backend, image, tokens, sessions, host_bytes, errors, "
             "first_word_seconds, session_tokens_per_second, total_tokens_per_second, gpu_bytes, "
-            "benchmark_id, plus_score"
+            "host_used_bytes, benchmark_id, plus_score"
         )
         with self.db.transaction():
             run_id = self.db.scalar(

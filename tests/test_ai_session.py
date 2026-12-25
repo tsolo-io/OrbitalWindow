@@ -590,3 +590,21 @@ def test_sessions_are_kept_and_shown(service, model_on_disk, gguf_on_disk):
     assert row["sessions"] == 2 and row["context"] == 8192
     assert sessions_text(65536, 2) == "65,536 tokens per session, 2 sessions"
     assert sessions_text(65536, None) == "65,536 tokens per session"  # started before #120
+
+
+@pytest.mark.parametrize(
+    ("stats", "used"),
+    [
+        ({"memory_stats": {"usage": 99, "stats": {"anon": 7, "shmem": 2, "file": 90}}}, 9),
+        ({"memory_stats": {"stats": {"rss": 5, "cache": 90}}}, 5),
+        ({"memory_stats": {}}, None),
+    ],
+)
+def test_host_memory_leaves_out_the_page_cache(service, stats, used):
+    """The model file in the page cache is not memory that the model needs (#129)."""
+    client = FakeClient()
+    sessions = AiSessions(client, service.db, service.settings)
+    assert sessions.host_memory() is None  # no session
+    client.current = FakeContainer({})
+    client.current.stats = lambda **options: stats
+    assert sessions.host_memory() == used

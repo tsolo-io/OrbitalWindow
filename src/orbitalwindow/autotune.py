@@ -55,8 +55,19 @@ BACKEND_LABELS = {
     "": "vLLM",
 }
 SAFETENSORS = "safetensors"  # the "quant" of an option that runs the safetensors weights
+TOKEN_STEP = 8192  # try this many tokens per session less when the system memory is too small
 MIN_BITS = 4  # quants below this lose too much quality to be worth a test
-MAX_QUANTS = 2  # the quality quant and the speed quant
+
+# What the admin chooses with the plan (#129). Priority: how the best option is chosen. Memory:
+# where the model may go.
+PRIORITIES = {
+    "quick": "Quick: the fastest of the good options",
+    "quality": "Quality: the most capable option, also when it is slower",
+}
+MEMORIES = {
+    "gpu": "GPU memory only",
+    "system": "GPU and system memory (larger quants, slower)",
+}
 
 # Rough times of the parts of a run step, in seconds. They only need to be right within the
 # 10-minute steps that the plan shows.
@@ -169,7 +180,7 @@ class Option:
         text = f"{BACKEND_LABELS.get(self.backend, self.backend)}, {self.quant}, "
         text += f"{self.tokens:,} tokens per session, {self.sessions} sessions"
         if self.host_bytes:
-            text += f", {gb_text(self.host_bytes)} of experts in host memory"
+            text += f", {gb_text(self.host_bytes)} of experts in system memory"
         return text
 
 
@@ -260,14 +271,20 @@ class _Fit:
     on_gpu: bool
 
 
-def _fit(candidate: Candidate, task: TaskType, facts: Facts, estimate: Estimator) -> _Fit | str:
+def _fit(
+    candidate: Candidate, task: TaskType, facts: Facts, estimate: Estimator, memory: str
+) -> _Fit | str:
     """Find the most tokens per session that fit for a candidate, up to the task's target.
+
+    A model that fits on the GPU stays there. With system memory, the experts of a larger one go
+    there; fewer tokens leave more room for them on the GPU.
 
     Args:
         candidate: The file.
         task: The task type.
         facts: The server.
         estimate: Estimates the candidate at a number of tokens per session.
+        memory: A key of ``MEMORIES``.
 
     Returns:
         The fit, or why the candidate is not tried.
@@ -286,41 +303,58 @@ def _fit(candidate: Candidate, task: TaskType, facts: Facts, estimate: Estimator
     if tokens < task.min_tokens:
         found = f"only {tokens:,} tokens per session fit" if tokens else "it does not fit"
         return f"{found}; {task.label} needs {task.min_tokens:,}"
-    host_bytes = 0
-    if not on_gpu:
-        _, in_ram = estimate(candidate, tokens).placement(gpu.total, fit.LLAMACPP_MOE_CACHE_BYTES)
-        room = (facts.host_free or 0) - fit.HOST_MARGIN_BYTES
-        if facts.host_free is not None and in_ram > room:
-            return f"{gb_text(in_ram)} of experts must go in host memory, {gb_text(room)} is free"
-        host_bytes = int(in_ram)
-    return _Fit(candidate, tokens, host_bytes, on_gpu)
+    if on_gpu:
+        return _Fit(candidate, tokens, 0, True)
+
+    def in_system(tokens: int) -> float:
+        """Return the bytes of experts in system memory at a number of tokens per session."""
+        return estimate(candidate, tokens).placement(gpu.total, fit.LLAMACPP_MOE_CACHE_BYTES)[1]
+
+    if memory != "system":
+        needed = gb_text(in_system(task.min_tokens))
+        return f"it needs {needed} of system memory, and the plan uses GPU memory only"
+    if facts.host_free is None:
+        return _Fit(candidate, tokens, int(in_system(tokens)), False)
+    room = facts.host_free - fit.HOST_MARGIN_BYTES
+    while in_system(tokens) > room:
+        if tokens == task.min_tokens:
+            free = gb_text(room) if room > 0 else "nothing"
+            return (
+                f"{gb_text(in_system(tokens))} of experts must go in system memory, {free} can "
+                "be used"
+            )
+        tokens = max(tokens - TOKEN_STEP, task.min_tokens)
+    return _Fit(candidate, tokens, int(in_system(tokens)), False)
 
 
-def choose_quants(fits: list[_Fit]) -> list[_Fit]:
-    """Choose the GGUF quants to test: one for quality and one for speed.
+def choose_quants(fits: list[_Fit], priority: str = "quick") -> list[_Fit]:
+    """Choose the GGUF quants to test.
 
-    Quality: the largest that fits on the GPU. Speed: the smallest of ``MIN_BITS`` or more. When
-    no quant fits on the GPU, only the speed quant: a larger one puts more experts in host memory,
-    which only makes it slower. A quant that is already on the server takes the place of the speed
-    quant: it needs no download.
+    - The largest that fits on the GPU.
+    - The largest that needs system memory, when the plan may use it: the most capable one.
+    - The speed quant: the smallest of ``MIN_BITS`` or more. With the priority ``quality`` only
+      when the rules above give one quant. A quant that is already on the server takes its place:
+      it needs no download.
 
     Args:
         fits: The GGUF quants that fit, any order.
+        priority: A key of ``PRIORITIES``.
 
     Returns:
-        At most ``MAX_QUANTS``, smallest first.
+        At most three, smallest first.
     """
     if not fits:
         return []
     by_size = sorted(fits, key=lambda item: item.candidate.bytes)
     on_gpu = [item for item in by_size if item.on_gpu]
-    speed = by_size[0]
-    quality = on_gpu[-1] if on_gpu else speed
-    local = next((item for item in by_size if item.candidate.local), None)
-    if local is not None and local is not quality:
-        speed = local
-    chosen = [speed] if speed is quality else [speed, quality]
-    return sorted(chosen, key=lambda item: item.candidate.bytes)[:MAX_QUANTS]
+    in_system = [item for item in by_size if not item.on_gpu]
+    chosen = on_gpu[-1:] + in_system[-1:]
+    if priority == "quick" or len(chosen) == 1:
+        local = next((i for i in by_size if i.candidate.local and i not in chosen), None)
+        speed = local or by_size[0]
+        if speed not in chosen:
+            chosen.append(speed)
+    return sorted(chosen, key=lambda item: item.candidate.bytes)
 
 
 def run_seconds(option: Option, facts: Facts, task: TaskType) -> float:
@@ -355,6 +389,8 @@ def make_plan(
     candidates: list[Candidate],
     facts: Facts,
     estimate: Estimator,
+    priority: str = "quick",
+    memory: str = "gpu",
 ) -> Plan:
     """Choose the options to test and list the steps.
 
@@ -366,6 +402,8 @@ def make_plan(
         candidates: The files of the repository that an engine can load.
         facts: The server.
         estimate: Estimates a candidate at a number of tokens per session, with the sessions.
+        priority: A key of ``PRIORITIES``.
+        memory: A key of ``MEMORIES``.
 
     Returns:
         The plan; without run steps when no option can be tried (``skipped`` says why).
@@ -387,23 +425,18 @@ def make_plan(
                 continue  # not a choice: too little quality, not worth a line in the plan
             if facts.vendor not in LLAMACPP_BACKENDS:
                 continue
-        found = _fit(candidate, task, facts, estimate)
+        found = _fit(candidate, task, facts, estimate, memory)
         if isinstance(found, str):
             skipped.append(f"{candidate.quant}: {found}.")
         elif candidate.engine == "vllm":
             vllm_fit = found
         else:
             gguf_fits.append(found)
-    chosen = choose_quants(gguf_fits)
-    between = [i.candidate.quant for i in gguf_fits if i not in chosen and i.on_gpu]
-    host = [i.candidate.quant for i in gguf_fits if i not in chosen and not i.on_gpu]
-    if between:
+    chosen = choose_quants(gguf_fits, priority)
+    others = [i.candidate.quant for i in gguf_fits if i not in chosen]
+    if others:
         skipped.append(
-            "Not tested, between the quants that are tested: " + ", ".join(between) + "."
-        )
-    if host:
-        skipped.append(
-            "Not tested, they need experts in host memory (slower): " + ", ".join(host) + "."
+            "Not tested, other quants for the same memory are tested: " + ", ".join(others) + "."
         )
     if vllm_fit is not None:
         chosen.append(vllm_fit)
@@ -479,16 +512,22 @@ def make_plan(
 QUALITY_MARGIN = 0.01  # HumanEval+ is a share: 1 point
 
 
-def choose_best(steps: list[dict[str, Any]], task: TaskType) -> dict[str, Any] | None:
-    """Choose the best run step (Martin, on #122).
+def choose_best(
+    steps: list[dict[str, Any]], task: TaskType, priority: str = "quick"
+) -> dict[str, Any] | None:
+    """Choose the best run step (Martin, on #122 and #129).
 
-    First the hard limits: the step finished, no request failed, the task type's minimum tokens per
-    session, and HumanEval+ not more than ``QUALITY_MARGIN`` below the best step. Then the most
-    tokens/s for each session.
+    First the hard limits: the step finished, no request failed, and the task type's minimum tokens
+    per session. Then the priority:
+
+    - ``quick``: the most tokens/s for each session of the steps with a HumanEval+ not more than
+      ``QUALITY_MARGIN`` below the best step.
+    - ``quality``: the highest HumanEval+, however slow; the most tokens/s when it is equal.
 
     Args:
         steps: The steps of a run (rows of ``autotune_steps``).
         task: The task type.
+        priority: A key of ``PRIORITIES``.
 
     Returns:
         The best step, or None when no step passed the hard limits.
@@ -505,6 +544,8 @@ def choose_best(steps: list[dict[str, Any]], task: TaskType) -> dict[str, Any] |
     ]
     if not passed:
         return None
+    if priority == "quality":
+        return max(passed, key=lambda s: (s["plus_score"], s["session_tokens_per_second"]))
     top = max(step["plus_score"] for step in passed)
     near = [step for step in passed if step["plus_score"] >= top - QUALITY_MARGIN - 1e-9]
     return max(near, key=lambda step: step["session_tokens_per_second"])

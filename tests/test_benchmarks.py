@@ -11,6 +11,7 @@ from conftest import ORIGIN, login
 
 from orbitalwindow.aisession import SessionState
 from orbitalwindow.benchmarks import EVALUATE, GENERATE, Benchmarker, scores, task_results
+from orbitalwindow.ui.benchmarks import memory_text
 from orbitalwindow.users import ValidationError
 
 RESULTS = {
@@ -107,6 +108,7 @@ def bench(service, tmp_path):
         session=lambda: session.state,
         start_session=session.start,
         api_key=lambda: "ow-key",
+        memory=lambda: (29 * 1024**3, 12 * 1024**3),
     )
     worker.fake_session = session
     return worker
@@ -164,6 +166,8 @@ def test_full_run(bench, tmp_path):
     assert evaluate.kwargs["network_mode"] == "none" and evaluate.kwargs["cap_drop"] == ["ALL"]
     assert evaluate.kwargs["pids_limit"] and evaluate.kwargs["mem_limit"]
     assert status(bench, bench_id) == "evaluating" and generate.removed
+    used = bench._db.one("SELECT gpu_bytes, host_bytes FROM benchmarks WHERE id = ?", [bench_id])
+    assert memory_text(used["gpu_bytes"], used["host_bytes"]) == "29.0 GB GPU + 12.0 GB system"
 
     (folder / "samples_eval_results.json").write_text(json.dumps(RESULTS))
     evaluate.status = "exited"
