@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The AI session: one vLLM or llama.cpp container serving one downloaded model on one GPU.
+"""The AI session: one vLLM, llama.cpp or Magnitude container serving one
+downloaded model on one GPU.
 
 The container ``ow-ai-model`` runs on its own internal network ``ow-ai`` and serves vLLM's
 OpenAI-compatible API on port 8000, protected by an API key. When the API is made reachable
@@ -21,6 +22,7 @@ from typing import Any
 import docker
 from docker.types import DeviceRequest
 
+from . import magnitude
 from .config import Settings
 from .db import Database
 from .dockerstate import member_names
@@ -59,6 +61,8 @@ LLAMACPP_MOE_CACHE_MIB = 4096
 # Arc A770) and ROCm.
 LLAMACPP_BACKENDS = {"nvidia": "cuda", "intel": "intel", "amd": "rocm"}
 AMD_BACKENDS = ("rocm", "vulkan")  # llama.cpp on AMD: the admin chooses (#98)
+# The engines that load a GGUF file; vLLM loads safetensors.
+GGUF_ENGINES = ("llamacpp", "magnitude")
 LABEL_REPO = "ow.ai.repo"
 LABEL_SESSION = "ow.ai.session"
 # vLLM's tool call parser per model family (config.json ``model_type``). Open WebUI asks the model
@@ -95,14 +99,15 @@ class SessionRequest:
     reasoning_parser: str = ""  # vLLM reasoning parser; empty: thinking stays in the answer
     gpu_vendor: str = "nvidia"  # nvidia: CUDA image; intel: XPU image
     xe_hpg: bool = False  # Intel Arc A-series or Flex: see XE_HPG_NAMES
-    engine: str = "vllm"  # vllm | llamacpp
-    model_file: str = ""  # llama.cpp: the GGUF file in the model folder
+    engine: str = "vllm"  # vllm | llamacpp | magnitude
+    model_file: str = ""  # llama.cpp, Magnitude: the GGUF file in the model folder
     moe_cache_mib: int = 0  # llama.cpp: GPU cache for experts kept in host memory; 0: none
     backend: str = ""  # llama.cpp on AMD: rocm or vulkan; empty: the vendor's default
-    render_node: str = ""  # llama.cpp with Vulkan: the GPU's render device (/dev/dri/renderD…)
+    render_node: str = ""  # Vulkan: the GPU's render device (/dev/dri/renderD…)
     users: int = DEFAULT_USERS  # requests served at the same time; more wait in a queue
     image: str = ""  # the engine image to use instead of the settings' (a benchmark's, #130)
     revision: str = ""  # the model's commit, kept with the session
+    model_files: tuple[str, ...] = ()  # Magnitude: every part of the GGUF file
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -157,6 +162,19 @@ def reasoning_parser(config: dict[str, Any], template: str) -> str:
     return ""
 
 
+def api_base(engine: str | None) -> str:
+    """Return the address of the session's OpenAI-compatible API on the session network.
+
+    Args:
+        engine: The session's engine; None for a session from before it was kept.
+
+    Returns:
+        For example ``http://ow-ai-model:8000/v1``.
+    """
+    path = magnitude.API_PATH if engine == "magnitude" else API_PREFIX
+    return f"http://{CONTAINER}:{PORT}{path}"
+
+
 def session_image(request: SessionRequest, settings: Settings) -> str:
     """Return the engine image of a session.
 
@@ -171,6 +189,8 @@ def session_image(request: SessionRequest, settings: Settings) -> str:
         return request.image
     if request.engine == "llamacpp":
         return llamacpp_image(settings, request.gpu_vendor, request.backend)
+    if request.engine == "magnitude":
+        return settings.magnitude_image
     return settings.vllm_intel_image if request.gpu_vendor == "intel" else settings.vllm_image
 
 
@@ -206,6 +226,8 @@ def session_spec(
         }
     if request.engine == "llamacpp":
         return llamacpp_spec(request, settings, api_key, labels)
+    if request.engine == "magnitude":
+        return magnitude_spec(request, settings, api_key, labels)
     intel = request.gpu_vendor == "intel"
     return {
         "image": session_image(request, settings),
@@ -382,6 +404,50 @@ def llamacpp_spec(
     }
 
 
+def magnitude_spec(
+    request: SessionRequest, settings: Settings, api_key: str, labels: dict[str, str]
+) -> dict[str, Any]:
+    """Build the ``containers.run`` arguments for a Magnitude session.
+
+    Same name, network, port and key as the other engines. Its API has another path: programs use
+    ``api_base``, and Traefik adds the prefix for the public API.
+
+    Args:
+        request: What to serve and with which resources (``model_files``: the GGUF files).
+        settings: Application settings.
+        api_key: The key clients must send.
+        labels: The container labels.
+
+    Returns:
+        Keyword arguments for ``client.containers.run``.
+    """
+    if request.public:
+        prefix = magnitude.API_PATH.removesuffix(API_PREFIX)
+        labels = labels | {
+            f"traefik.http.middlewares.{ROUTER}.addprefix.prefix": prefix,
+            f"traefik.http.routers.{ROUTER}.middlewares": f"{ROUTER}@docker",
+        }
+    return magnitude.spec(
+        session_image(request, settings),
+        f"{settings.models_dir}/{request.repo}",
+        request.model_files or (request.model_file,),
+        request.gpu_index,
+        request.render_node,
+        request.context,
+        api_key,
+        PORT,
+        settings.tz,
+    ) | {
+        "name": CONTAINER,
+        "hostname": CONTAINER,
+        "detach": True,
+        "labels": labels,
+        "network": NETWORK,
+        "security_opt": ["no-new-privileges"],
+        "restart_policy": {"Name": "no"},
+    }
+
+
 def ensure_network(client: docker.DockerClient) -> Any:
     """Return the session network ``ow-ai``, creating it if needed (internal: no internet).
 
@@ -451,7 +517,7 @@ class SessionChoice:
     They are autotune's options (#122), or the settings of a benchmark (#130).
     """
 
-    engine: str  # vllm | llamacpp
+    engine: str  # vllm | llamacpp | magnitude
     backend: str  # llama.cpp on AMD: rocm | vulkan; otherwise ignored
     model_file: str  # the GGUF file; "" for vLLM
     users: int  # sessions at the same time
@@ -661,7 +727,7 @@ class AiSessions:
                     request.engine,
                     (request.backend or LLAMACPP_BACKENDS.get(request.gpu_vendor, "vulkan"))
                     if request.engine == "llamacpp"
-                    else "",
+                    else request.backend,
                     request.model_file,
                     session_image(request, self._settings),
                     request.revision,

@@ -148,7 +148,7 @@ class AutotuneOps:
         (folder / "results.json").unlink(missing_ok=True)
         self.stop_tests()
         self._svc.benchmarks.ensure_image()
-        base_url = f"http://{aisession.CONTAINER}:{aisession.PORT}/v1"
+        base_url = aisession.api_base(step["engine"])
         self._client.containers.run(
             benchmarks.BENCH_IMAGE,
             [

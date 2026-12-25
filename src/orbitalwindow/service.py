@@ -22,8 +22,8 @@ from typing import Any
 import docker
 import psycopg
 
+from . import aisession, disk, fim, magnitude, usage, userenv
 from . import autotune as autotune_mod
-from . import disk, fim, usage, userenv
 from . import fit as fit_mod
 from . import gguf as gguf_mod
 from . import groups as groups_mod
@@ -34,6 +34,7 @@ from . import users as users_mod
 from .aisession import (
     AMD_BACKENDS,
     DEFAULT_USERS,
+    GGUF_ENGINES,
     LLAMACPP_BACKENDS,
     LLAMACPP_MOE_CACHE_MIB,
     MAX_USERS,
@@ -99,11 +100,16 @@ DEFAULT_SETTINGS = {
     "scratch_retention_days": "30",
 }
 GPU_VENDORS = tuple(v.value for v in GpuVendor)
-AI_ENGINES = ("vllm", "llamacpp")
+AI_ENGINES = ("vllm", "llamacpp", "magnitude")
+ENGINE_NAMES = {"vllm": "vLLM", "llamacpp": "llama.cpp", "magnitude": "Magnitude"}
 HOST_FREE_SECONDS = 10  # how long the host memory reading of the fit check is kept
 # GPU vendors each AI engine runs on. vLLM's Intel image hangs Arc A-series GPUs on long
 # contexts (ADR 0038), so Intel hosts should use llama.cpp; it is allowed for newer Intel GPUs.
-ENGINE_VENDORS = {"vllm": ("nvidia", "intel"), "llamacpp": ("nvidia", "intel", "amd")}
+ENGINE_VENDORS = {
+    "vllm": ("nvidia", "intel"),
+    "llamacpp": ("nvidia", "intel", "amd"),
+    "magnitude": ("nvidia", "amd"),
+}
 # A benchmark with its run time, and the first autotune run that has it ("Use these settings" and
 # the Run button copy the step to a new run).
 BENCHMARK_SQL = (
@@ -1006,7 +1012,7 @@ class Service:
         """
         if model.gguf is None:
             return False
-        return self.ai_engine() == "llamacpp" or not model.has_safetensors
+        return self.ai_engine() in GGUF_ENGINES or not model.has_safetensors
 
     def _estimate(
         self,
@@ -1025,7 +1031,7 @@ class Service:
             The estimate.
         """
         if choice is not None:
-            found = model.gguf_named(choice.model_file) if choice.engine == "llamacpp" else None
+            found = model.gguf_named(choice.model_file) if choice.engine in GGUF_ENGINES else None
             users = choice.users
         else:
             found = model.gguf if self._uses_gguf(model) else None
@@ -1061,7 +1067,7 @@ class Service:
         """Return the AI engine setting.
 
         Returns:
-            ``vllm`` or ``llamacpp``.
+            ``vllm``, ``llamacpp`` or ``magnitude``.
         """
         engine = self.db.get_setting("ai_engine")
         return engine if engine in AI_ENGINES else "vllm"
@@ -1301,6 +1307,19 @@ class Service:
             return FimSupport(manual, detected.family, manual=True)
         return detected
 
+    def _session_fim(self, state: aisession.SessionState) -> FimSupport:
+        """Return the code completion support of the running session.
+
+        Args:
+            state: The running session.
+
+        Returns:
+            The model's support; ``none`` with Magnitude, whose API has no ``/completions``.
+        """
+        if state.engine == "magnitude":
+            return FimSupport("none")
+        return self.fim_support(state.repo)
+
     def set_fim_support(self, actor: str, repo: str, state: str) -> None:
         """Set a model's code completion support by hand, or go back to what its files say.
 
@@ -1339,6 +1358,8 @@ class Service:
             raise ValidationError(
                 "The AI session with vLLM needs an NVIDIA or Intel GPU; llama.cpp also runs on AMD."
                 if engine == "vllm"
+                else "The AI session with Magnitude needs an NVIDIA or AMD GPU."
+                if engine == "magnitude"
                 else "The AI session needs a GPU (NVIDIA, Intel or AMD)."
             )
         gpus = self.gpus.stats()
@@ -1380,15 +1401,15 @@ class Service:
         model = self._local_model(repo)
         engine = choice.engine if choice else self.ai_engine()
         found = model.gguf_named(choice.model_file) if choice and choice.model_file else model.gguf
-        if engine == "llamacpp" and found is None:
+        if engine in GGUF_ENGINES and found is None:
             raise ValidationError(
-                f"{model.repo} has no GGUF file, which llama.cpp needs. Download a GGUF version "
-                "of the model (often named …-GGUF)."
+                f"{model.repo} has no GGUF file, which {ENGINE_NAMES[engine]} needs. Download a "
+                "GGUF version of the model (often named …-GGUF)."
             )
         if engine == "vllm" and not model.has_safetensors:
             raise ValidationError(
-                f"{model.repo} is a GGUF model. Choose llama.cpp as the AI engine (Settings) to "
-                "run it."
+                f"{model.repo} is a GGUF model. Choose llama.cpp or Magnitude as the AI engine "
+                "(Settings) to run it."
             )
         gpus = self._ai_gpus(engine)
         index = _int_in(gpu_index, 0, max(g.index for g in gpus), "GPU")
@@ -1397,6 +1418,12 @@ class Service:
         shape = self._estimate(model, choice=choice).shape
         top = shape.max_context if shape and shape.max_context else 1_048_576
         tokens = _int_in(context, MIN_CONTEXT, top, "Context length")
+        if engine == "magnitude":
+            tokens = magnitude.context_step(tokens, shape.max_context if shape else None)
+            if not tokens:
+                raise ValidationError(
+                    f"Magnitude needs a context of {magnitude.CONTEXT_STEPS[0]:,} tokens or more."
+                )
         gpu = next(g for g in gpus if g.index == index)
         vendor = self.desktops.gpu_vendor().value
         xe_hpg = engine == "vllm" and is_xe_hpg(vendor, gpu.name)
@@ -1415,12 +1442,16 @@ class Service:
                 raise ValidationError("The GPU share must be between 10 % and 95 %.")
         backend, render_node = "", ""
         amd_backend = choice.backend if choice else self.amd_backend()
-        if engine == "llamacpp" and vendor == "amd" and amd_backend == "vulkan":
-            backend, render_node = "vulkan", self.gpus.amd_render_node(index) or ""
+        if engine == "magnitude":
+            backend = "magnitude"
+        elif engine == "llamacpp" and vendor == "amd" and amd_backend == "vulkan":
+            backend = "vulkan"
+        if vendor == "amd" and backend:
+            render_node = self.gpus.amd_render_node(index) or ""
             if not render_node:
                 raise ValidationError(
                     f"The render device of GPU {index} was not found, which Vulkan needs. "
-                    "Use ROCm (Settings)."
+                    "Use llama.cpp with ROCm (Settings)."
                 )
         config, template = model.config() or {}, model.chat_template()
         request = SessionRequest(
@@ -1434,13 +1465,14 @@ class Service:
             vendor,
             xe_hpg,
             engine,
-            found.name if found and engine == "llamacpp" else "",
+            found.name if found and engine in GGUF_ENGINES else "",
             self._moe_cache(model, tokens, gpu.mem_total, choice) if engine == "llamacpp" else 0,
             backend,
             render_node,
             choice.users if choice else self.ai_users(),
             choice.image if choice else "",
-            model.revision_of(found.name if found and engine == "llamacpp" else "config.json"),
+            model.revision_of(found.name if found and engine in GGUF_ENGINES else "config.json"),
+            found.files if found and engine == "magnitude" else (),
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -1500,7 +1532,11 @@ class Service:
             state = self.ai.state()
             wanted = state.status in ("starting", "running")
             self.chat.ensure(
-                wanted, self.ai_api_key(), self.public_hostname(), self._model_tools(state.repo)
+                wanted,
+                self.ai_api_key(),
+                self.public_hostname(),
+                self._model_tools(state.repo),
+                state.engine,
             )
         except (docker.errors.DockerException, psycopg.Error) as exc:
             log.warning("AI chat: %s", exc)
@@ -1517,7 +1553,7 @@ class Service:
         model = next((m for m in self.models.models() if m.repo == repo), None) if repo else None
         if model is None:
             return False
-        if self.ai_engine() == "llamacpp":
+        if self.ai_engine() in GGUF_ENGINES:
             return True  # --jinja: llama.cpp parses tool calls with the model's own template
         return bool(tool_parser(model.config() or {}, model.repo, model.chat_template()))
 
@@ -1559,7 +1595,7 @@ class Service:
             "model": state.repo if running else "",
             "context": state.context if running else None,
             "sessions": state.sessions if running else None,
-            "fim": self.fim_support(state.repo) if running else None,
+            "fim": self._session_fim(state) if running else None,
             "key": self.db.scalar("SELECT key FROM llm_keys WHERE user_id = ?", [user_id]),
             "error": "" if self.gateway.ready() else "The API is starting. Try again soon.",
         }
@@ -1608,7 +1644,9 @@ class Service:
             self.gateway.apply_settings()
             state = self.ai.state()
             wanted = (
-                [session_model(state.repo, self.ai_api_key())] if state.status == "running" else []
+                [session_model(state.repo, self.ai_api_key(), state.engine)]
+                if state.status == "running"
+                else []
             )
             self.gateway.sync_models(wanted)
             self.gateway.sync_keys(
@@ -1762,14 +1800,16 @@ class Service:
             engine = self.ai_engine()
             vendor = self.desktops.gpu_vendor().value
             backend = ""
-            if engine == "llamacpp":
+            if engine == "magnitude":
+                backend = "magnitude"
+            elif engine == "llamacpp":
                 backend = self.amd_backend() if vendor == "amd" else LLAMACPP_BACKENDS.get(vendor)
-            found = local.gguf if local and engine == "llamacpp" else None
+            found = local.gguf if local and engine in GGUF_ENGINES else None
             model_file = found.name if found else ""
             missing += ["engine", "model file"]
         if row["sessions"] is None:
             missing.append("sessions at the same time")
-        if engine == "llamacpp":
+        if engine in GGUF_ENGINES:
             on_server = local is not None and any(q.name == model_file for q in local.ggufs)
         else:
             on_server = local is not None and local.has_safetensors
@@ -1802,7 +1842,7 @@ class Service:
             ValidationError: When the model or its GGUF file is not on the server.
         """
         model = self._local_model(repo)
-        if choice.engine == "llamacpp" and choice.model_file:
+        if choice.engine in GGUF_ENGINES and choice.model_file:
             # The folder can keep other quants: a start from the AI page loads this one.
             model.choose_gguf(model.gguf_named(choice.model_file).name)
         values: dict[str, Any] = {"ai_engine": choice.engine}
@@ -1874,7 +1914,7 @@ class Service:
             self.start_benchmark_settings(actor, bench_id)
             return None
         choice = wanted.choice
-        if choice.engine == "llamacpp" and not choice.model_file:
+        if choice.engine in GGUF_ENGINES and not choice.model_file:
             raise ValidationError(
                 f"This benchmark did not keep which GGUF file it used, and {wanted.repo} is no "
                 "longer on the server. Download it on the AI page first."
@@ -2315,7 +2355,7 @@ class Service:
             ValidationError: When Hugging Face no longer has the model or the file.
         """
         info = self.hub.inspect(repo, revision, self.hf_token())
-        if engine == "llamacpp":
+        if engine in GGUF_ENGINES:
             chosen = info.gguf_model(model_file)
             size, name = chosen.bytes, chosen.quant or chosen.name
         else:
@@ -2357,7 +2397,7 @@ class Service:
         steps: list[dict[str, Any]] = []
         on_server = local is not None and (
             any(q.name == step["model_file"] for q in local.ggufs)
-            if step["engine"] == "llamacpp"
+            if step["engine"] in GGUF_ENGINES
             else local.has_safetensors
         )
         if not on_server:

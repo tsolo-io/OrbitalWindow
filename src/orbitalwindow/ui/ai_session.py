@@ -9,7 +9,7 @@ from typing import Any
 
 from nicegui import run, ui
 
-from ..aisession import MAX_USERS, MIN_USERS, SessionState
+from ..aisession import GGUF_ENGINES, MAX_USERS, MIN_USERS, SessionState
 from ..fit import CODING_CONTEXT, GIB, SUGGESTED_CONTEXT
 from ..service import Service
 from ..users import ValidationError
@@ -195,17 +195,22 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                 return
             library = result[0]
             engine = await run.io_bound(svc.ai_engine)
-            llamacpp = engine == "llamacpp"
+            uses_gguf = engine in GGUF_ENGINES
             engine_label.set_text(
-                "AI engine: llama.cpp (GGUF models; its GPU memory follows the context)."
-                if llamacpp
-                else "AI engine: vLLM (safetensors models)."
+                {
+                    "vllm": "AI engine: vLLM (safetensors models).",
+                    "llamacpp": "AI engine: llama.cpp (GGUF models; its GPU memory follows the "
+                    "context).",
+                    "magnitude": "AI engine: Magnitude (GGUF models; the context is rounded down "
+                    "to a size that Magnitude has, and the first start of a model takes some "
+                    "minutes more).",
+                }[engine]
             )
-            share_row.set_visibility(not llamacpp)
+            share_row.set_visibility(not uses_gguf)
             options = [
                 model.repo
                 for model in library
-                if (model.gguf is not None if llamacpp else model.has_safetensors)
+                if (model.gguf is not None if uses_gguf else model.has_safetensors)
             ]
             if options != model_in.options:
                 keep = model_in.value if model_in.value in options else None
