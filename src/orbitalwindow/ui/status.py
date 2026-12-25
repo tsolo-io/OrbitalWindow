@@ -21,7 +21,7 @@ from ..hoststats import (
     rates,
     temperature_level,
 )
-from .common import authenticate, frame, guarded, service
+from .common import authenticate, frame, guarded, power_saving_text, service
 
 REFRESH_SECONDS = 5.0
 TEMP_COLORS = {"ok": "", "warm": "text-warning", "hot": "text-negative"}
@@ -201,6 +201,12 @@ def status_page(request: Request) -> RedirectResponse | None:
                     ui.label("GPUs").classes("text-h6")
                     for gpu in gpus:
                         bar(f"GPU {gpu.index}: {gpu.name}", gpu.util_percent / 100, "load")
+                        if gpu.power_saving:
+                            with ui.row().classes("items-center gap-2 no-wrap"):
+                                ui.icon("power_off", color="warning")
+                                ui.label(power_saving_text([gpu])).classes(
+                                    "text-caption text-orange-9"
+                                )
                         bar(
                             f"GPU {gpu.index} memory",
                             gpu.mem_used / gpu.mem_total if gpu.mem_total else 0,

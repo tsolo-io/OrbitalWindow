@@ -52,6 +52,9 @@ class GpuStat:
     mem_total: int
     temperature: int | None = None  # degrees Celsius
     slowdown: int | None = None  # the GPU slows itself down from this temperature
+    # Runtime power management is on (AMD ``power/control`` is ``auto``): the idle GPU sleeps, and
+    # waking it can fail when its memory is nearly full, which stops the AI model.
+    power_saving: bool = False
 
 
 class ContainerMetrics:
@@ -251,7 +254,10 @@ class AmdGpus:
             return None
         hwmon = next(iter(sorted(device.glob("hwmon/hwmon*"))), None)
         temperature, critical = _edge_temperature(hwmon) if hwmon else (None, None)
-        return GpuStat(index, self._name(device), busy, used, total, temperature, critical)
+        power_saving = _read(device / "power" / "control") == "auto"
+        return GpuStat(
+            index, self._name(device), busy, used, total, temperature, critical, power_saving
+        )
 
     def _name(self, device: Path) -> str:
         """Return a card's product name from libdrm's table.
