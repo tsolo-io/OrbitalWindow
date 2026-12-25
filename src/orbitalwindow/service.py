@@ -1844,7 +1844,7 @@ class Service:
         return row | {"suite_label": SUITES[row["suite"]].label} if row else None
 
     def benchmark_settings(self, bench_id: int) -> BenchmarkSettings:
-        """Return the settings that a benchmark's model ran with, to start it again (#130).
+        """Return the settings that a benchmark's model ran with, for the Load button (#130).
 
         Older benchmarks did not keep all settings: the AI settings of now replace those.
 
@@ -1927,6 +1927,10 @@ class Service:
         It starts nothing, and a running model keeps running. The AI page then shows the values
         that are not AI settings (model, GPU, tokens, GPU share) in its form. A start uses the
         engine version of now, not the one of the benchmark.
+
+        The GPU and the backend are checked also when the model's files are gone: without the check,
+        an admin would download a large model and only then get the refusal. In that case nothing
+        changes, so there is no audit entry; the download has its own.
 
         Args:
             actor: Name recorded in the audit log.

@@ -35,6 +35,10 @@ log = logging.getLogger(__name__)
 
 POLL_SECONDS = 3.0
 START_TIMEOUT_SECONDS = 45 * 60
+OLD_RUN_ENDED = (
+    "Autotune no longer starts the model of a benchmark. The downloaded files are kept: press Load "
+    "on the benchmark."
+)
 ACTIVE_STEP = ("planned", "running")
 
 
@@ -273,6 +277,12 @@ class Autotuner:
     def _finish(self, run: dict[str, Any], step: dict[str, Any]) -> None:
         """Choose the best step, delete the losing quants and start the best option."""
         self._set(step, status="running", started_at="now")
+        if run["benchmark_id"]:
+            # A run of the old Run button (#130) that an upgrade interrupted: it has no test
+            # results, so to choose a best option would delete the files that it downloaded.
+            self._set(step, status="done", finished_at="now")
+            self._end(run, None, OLD_RUN_ENDED)
+            return
         steps = self._db.all(
             "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run["id"]]
         )

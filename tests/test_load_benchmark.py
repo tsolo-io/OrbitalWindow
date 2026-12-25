@@ -110,6 +110,14 @@ def test_refusals_change_nothing(service, bench_id):
     assert ai_settings(service) == before
 
 
+def test_no_download_for_a_gpu_that_is_not_there(service, bench_id, two_quants):  # noqa: F811
+    """The refusal comes before the download of a model that this server cannot load."""
+    (two_quants / "Qwen3-8B-Q8_0.gguf").unlink()
+    service.db.execute("UPDATE benchmarks SET gpu_index = 7")
+    with pytest.raises(ValidationError, match="GPU 7"):
+        service.load_benchmark_settings("boss", bench_id)
+
+
 def test_older_benchmark_uses_the_ai_settings(service, bench_id):
     """Settings that an older benchmark did not keep come from the AI settings, and it says so."""
     service.update_settings("boss", {"ai_engine": "llamacpp"})

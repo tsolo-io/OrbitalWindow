@@ -187,6 +187,26 @@ def test_full_run(service, run):
     assert ("start", "rocm", "m-Q4_K_M.gguf", 131_072) in ops.calls
 
 
+def test_an_old_run_of_a_benchmark_keeps_its_files(service, run):
+    """An upgrade interrupted a run of the old Run button: it ends, and deletes nothing (#130)."""
+    service.db.execute("UPDATE autotune_runs SET benchmark_id = 1 WHERE id = ?", [run])
+    service.db.execute(
+        "UPDATE autotune_steps SET status = 'done' WHERE run_id = ? AND kind = 'run'", [run]
+    )
+    ops = FakeOps()
+    tuner = Autotuner(service.db, ops)
+    tuner.step()  # queue the download
+    ops.downloads[1]["status"] = "done"
+    ops.files.append("m-Q6_K.gguf")
+    tuner.step()
+    tuner.step()  # finish
+    row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run])
+    assert (row["status"], row["best_step"]) == ("done", None)
+    assert "press Load" in row["error"]
+    assert ops.files == ["m-Q4_K_M.gguf", "m-Q6_K.gguf"]
+    assert ops.calls == [("download", "m-Q6_K.gguf")]
+
+
 @pytest.mark.parametrize("basalt_wins", [True, False])
 def test_a_step_with_its_own_repository(service, run, basalt_wins):
     """A Basalt step downloads, runs and starts its own repository; losers go from both."""

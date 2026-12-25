@@ -61,7 +61,7 @@ class Suite:
 
 @dataclass(frozen=True)
 class BenchmarkSettings:
-    """What a benchmark's model ran with, to start it again (#130)."""
+    """What a benchmark's model ran with, for the Load button (#130)."""
 
     repo: str
     revision: str  # the commit, or "main" when it is not known
