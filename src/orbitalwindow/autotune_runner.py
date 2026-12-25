@@ -255,6 +255,9 @@ class Autotuner:
         steps = self._db.all(
             "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run["id"]]
         )
+        if run["benchmark_id"]:
+            self._finish_benchmark(run, step, steps)
+            return
         best = autotune.choose_best(steps, autotune.TASK_TYPES[run["task_type"]])
         downloaded = [s["model_file"] for s in steps if s["kind"] == "download"]
         keep = best["model_file"] if best else ""
@@ -269,6 +272,34 @@ class Autotuner:
         note = f"Deleted: {', '.join(deleted)}." if deleted else ""
         self._set(step, status="done", error=note, finished_at="now")
         self._end(run, best, "" if best else "No option passed the tests.")
+
+    def _finish_benchmark(
+        self, run: dict[str, Any], step: dict[str, Any], steps: list[dict[str, Any]]
+    ) -> None:
+        """Start a benchmark's model again (#130), unless its download failed or was cancelled.
+
+        There is nothing to choose or to delete. Without the model's files, the model that runs
+        now keeps running.
+
+        Args:
+            run: The run, with its ``benchmark_id``.
+            step: The finish step.
+            steps: All steps of the run.
+        """
+        ready = all(s["status"] == "done" for s in steps if s["kind"] == "download")
+        if run["status"] == "cancelling" or not ready:
+            self._set(step, status="cancelled", finished_at="now")
+            self._end(run, None, "" if ready else "The model was not downloaded.")
+            return
+        best = next(s for s in steps if s["kind"] == "run")
+        try:
+            self._ops.apply(run, best)
+        except ValidationError as exc:
+            self._set(step, status="failed", error=str(exc)[:1500], finished_at="now")
+            self._end(run, None, f"The model could not start: {exc}")
+            return
+        self._set(step, status="done", finished_at="now")
+        self._end(run, best, "")
 
     def _cancel(self, run: dict[str, Any]) -> None:
         """Stop the current step and skip the others; the finish step still runs."""

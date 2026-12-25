@@ -53,6 +53,13 @@ for a task type and keeps the results, so that an admin can go back to tested se
   benchmark row, so it shows on the benchmarks page.
 - The work comes in three PRs: the plan (this ADR), the runner, and the page.
 
+- **Run a benchmark's model again (#130, added 2026-12-24):** each session and benchmark keeps its
+  full settings: engine, backend, GGUF file, sessions, engine image and the model's commit. The Run
+  button on a benchmark report starts exactly these, with the recorded image and not the current
+  one. They become the AI settings, as for an autotune winner. When the files are gone, the button
+  makes an autotune run of only a download and a finish step (`autotune_runs.benchmark_id`), so
+  there is one queue and one approval for such work. This run chooses and deletes nothing.
+
 ## Consequences
 - An admin gets tested settings for their own server without knowing about engines and quants.
 - A run takes long: each option loads the model and runs the tests. With 2 quants × 2 AMD

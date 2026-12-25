@@ -40,6 +40,7 @@ HF_META_DIR = ".cache"
 QUANT_MARKER = ".ow-quant"
 NAME_PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}"
 REPO_RE = re.compile(rf"^{NAME_PART}/{NAME_PART}$")
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 TOKEN_RE = re.compile(r"^hf_[A-Za-z0-9]{20,100}$")
 
@@ -352,6 +353,22 @@ class LocalModel:
             chosen = ""
         named = next((model for model in found if model.name == chosen), None)
         return named or (found[0] if found else None)
+
+    def revision_of(self, name: str) -> str:
+        """Return the commit that a file was downloaded at.
+
+        Args:
+            name: The file, relative to the model folder.
+
+        Returns:
+            The commit from ``hf download``'s metadata; "" when there is none.
+        """
+        meta = self.path / HF_META_DIR / "huggingface" / "download" / f"{name}.metadata"
+        try:
+            commit = meta.read_text().split("\n", 1)[0].strip()
+        except OSError:
+            return ""
+        return commit if COMMIT_RE.fullmatch(commit) else ""
 
     def choose_gguf(self, name: str) -> None:
         """Make one GGUF file the folder's quant (what ``gguf`` gives).

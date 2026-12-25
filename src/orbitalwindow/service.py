@@ -34,6 +34,7 @@ from . import users as users_mod
 from .aisession import (
     AMD_BACKENDS,
     DEFAULT_USERS,
+    LLAMACPP_BACKENDS,
     LLAMACPP_MOE_CACHE_MIB,
     MAX_USERS,
     MIN_CONTEXT,
@@ -55,7 +56,7 @@ from .autotune_runner import Autotuner
 from .backups import Backups
 from .benchmarks import ACTIVE as BENCH_ACTIVE
 from .benchmarks import CONTEXT as BENCH_CONTEXT
-from .benchmarks import SUITES, Benchmarker
+from .benchmarks import SUITES, Benchmarker, BenchmarkSettings
 from .builds import TAG_RE, Builder, desktop_image_ref, terminal_image_ref
 from .catalog import Catalog
 from .chat import Chat
@@ -103,6 +104,15 @@ HOST_FREE_SECONDS = 10  # how long the host memory reading of the fit check is k
 # GPU vendors each AI engine runs on. vLLM's Intel image hangs Arc A-series GPUs on long
 # contexts (ADR 0038), so Intel hosts should use llama.cpp; it is allowed for newer Intel GPUs.
 ENGINE_VENDORS = {"vllm": ("nvidia", "intel"), "llamacpp": ("nvidia", "intel", "amd")}
+# A benchmark with its run time, and the first autotune run that has it ("Use these settings" and
+# the Run button copy the step to a new run).
+BENCHMARK_SQL = (
+    "SELECT b.*, "
+    "extract(epoch FROM coalesce(b.finished_at, localtimestamp) - b.started_at) AS seconds, "
+    "(SELECT min(s.run_id) FROM autotune_steps s JOIN autotune_runs r ON r.id = s.run_id "
+    "WHERE s.benchmark_id = b.id AND r.benchmark_id IS NULL) AS autotune_run "
+    "FROM benchmarks b"
+)
 
 
 @dataclass
@@ -1342,8 +1352,8 @@ class Service:
             context: Context length in tokens.
             gpu_share: Share of the GPU's memory vLLM may use (0.1–0.95); llama.cpp ignores it
                 (its memory follows the context).
-            choice: Engine, backend, GGUF file and sessions instead of the AI settings. Only
-                autotune gives it; without it, a start is refused while autotune runs.
+            choice: Engine, backend, GGUF file and sessions instead of the AI settings, from
+                autotune or from a benchmark; without it, a start is refused while autotune runs.
 
         Returns:
             The session id.
@@ -1417,6 +1427,8 @@ class Service:
             backend,
             render_node,
             choice.users if choice else self.ai_users(),
+            choice.image if choice else "",
+            model.revision_of(found.name if found and engine == "llamacpp" else "config.json"),
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -1693,18 +1705,11 @@ class Service:
             limit: Maximum number of rows.
 
         Returns:
-            Benchmark rows with ``suite_label`` and ``seconds`` (run time) added, and the
-            ``autotune_*`` settings when an autotune run made the benchmark (#122).
+            Benchmark rows with ``suite_label`` and ``seconds`` (run time) added, and
+            ``autotune_run`` when an autotune run made the benchmark (#122).
         """
         rows = self.db.all(
-            "SELECT b.*, "
-            "extract(epoch FROM coalesce(b.finished_at, localtimestamp) - b.started_at) "
-            "AS seconds, "
-            "s.run_id AS autotune_run, s.engine AS autotune_engine, "
-            "s.backend AS autotune_backend, s.quant AS autotune_quant, "
-            "s.sessions AS autotune_sessions "
-            "FROM benchmarks b LEFT JOIN autotune_steps s ON s.benchmark_id = b.id "
-            f"ORDER BY b.status IN {BENCH_ACTIVE!r} DESC, b.id DESC LIMIT ?",
+            f"{BENCHMARK_SQL} ORDER BY b.status IN {BENCH_ACTIVE!r} DESC, b.id DESC LIMIT ?",
             [limit],
         )
         return [row | {"suite_label": SUITES[row["suite"]].label} for row in rows]
@@ -1716,15 +1721,203 @@ class Service:
             bench_id: The benchmark.
 
         Returns:
-            The row (with ``suite_label`` and ``seconds``), or None.
+            The row, as ``list_benchmarks`` gives it, or None.
         """
-        row = self.db.one(
-            "SELECT *, extract(epoch FROM coalesce(finished_at, localtimestamp) - started_at) "
-            "AS seconds "
-            "FROM benchmarks WHERE id = ?",
-            [bench_id],
-        )
+        row = self.db.one(f"{BENCHMARK_SQL} WHERE b.id = ?", [bench_id])
         return row | {"suite_label": SUITES[row["suite"]].label} if row else None
+
+    def benchmark_settings(self, bench_id: int) -> BenchmarkSettings:
+        """Return the settings that a benchmark's model ran with, to start it again (#130).
+
+        Older benchmarks did not keep all settings: the AI settings of now replace those.
+
+        Args:
+            bench_id: The benchmark.
+
+        Returns:
+            The settings, what is not known, and whether the model's files are on the server.
+
+        Raises:
+            ValidationError: For an unknown benchmark, or one whose model never ran.
+        """
+        row = self.get_benchmark(bench_id)
+        if row is None or row["gpu_index"] is None:
+            raise ValidationError("The model of this benchmark did not run.")
+        local = next((m for m in self.models.models() if m.repo == row["repo"]), None)
+        engine, backend, model_file = row["engine"], row["backend"], row["model_file"]
+        missing = []
+        if engine is None:
+            engine = self.ai_engine()
+            vendor = self.desktops.gpu_vendor().value
+            backend = ""
+            if engine == "llamacpp":
+                backend = self.amd_backend() if vendor == "amd" else LLAMACPP_BACKENDS.get(vendor)
+            found = local.gguf if local and engine == "llamacpp" else None
+            model_file = found.name if found else ""
+            missing += ["engine", "model file"]
+        if row["sessions"] is None:
+            missing.append("sessions at the same time")
+        if engine == "llamacpp":
+            on_server = local is not None and any(q.name == model_file for q in local.ggufs)
+        else:
+            on_server = local is not None and local.has_safetensors
+        return BenchmarkSettings(
+            repo=row["repo"],
+            revision=row["revision"] or "main",
+            gpu_index=row["gpu_index"],
+            context=row["context"],
+            gpu_share=row["gpu_share"] or 0.0,
+            choice=SessionChoice(
+                engine,
+                backend or "",
+                model_file or "",
+                row["sessions"] or self.ai_users(),
+                row["image"] or "",
+            ),
+            missing=tuple(missing),
+            on_server=on_server,
+        )
+
+    def save_ai_choice(self, actor: str, repo: str, choice: SessionChoice) -> None:
+        """Make the settings of a session the AI settings, so later starts use them too.
+
+        Args:
+            actor: Name recorded in the audit log.
+            repo: The downloaded model.
+            choice: Engine, backend, GGUF file and sessions.
+
+        Raises:
+            ValidationError: When the model or its GGUF file is not on the server.
+        """
+        model = self._local_model(repo)
+        if choice.engine == "llamacpp" and choice.model_file:
+            # The folder can keep other quants: a start from the AI page loads this one.
+            model.choose_gguf(model.gguf_named(choice.model_file).name)
+        values: dict[str, Any] = {"ai_engine": choice.engine}
+        if self.desktops.gpu_vendor().value == "amd" and choice.backend in AMD_BACKENDS:
+            values["amd_backend"] = choice.backend
+        self.update_settings(actor, values)
+        self.db.set_setting("ai_users", str(choice.users))
+        self.db.audit(actor, "ai.users", detail=str(choice.users))
+
+    def start_benchmark_settings(self, actor: str, bench_id: int) -> None:
+        """Stop the AI session and start a benchmark's model as it ran for the benchmark.
+
+        Args:
+            actor: Name recorded in the audit log.
+            bench_id: The benchmark.
+
+        Raises:
+            ValidationError: When the model's files or its GPU are not here, or the session can't
+                start. Checks that need no start come first: the running model then goes on.
+        """
+        wanted = self.benchmark_settings(bench_id)
+        choice = wanted.choice
+        if not wanted.on_server:
+            raise ValidationError(f"{choice.model_file or wanted.repo} is not on the server.")
+        gpus = self._ai_gpus(choice.engine)
+        if wanted.gpu_index not in {gpu.index for gpu in gpus}:
+            raise ValidationError(f"GPU {wanted.gpu_index} of the benchmark is not in this server.")
+        vendor = self.desktops.gpu_vendor().value
+        if choice.engine == "llamacpp" and choice.backend not in autotune_mod.LLAMACPP_BACKENDS.get(
+            vendor, ()
+        ):
+            raise ValidationError(
+                f"The benchmark used {autotune_mod.BACKEND_LABELS.get(choice.backend, 'llama.cpp')}"
+                ", which does not work with the GPU of this server."
+            )
+        if self.ai.state().status in ("starting", "running", "failed"):
+            self.ai.stop()
+        self.save_ai_choice(actor, wanted.repo, choice)
+        self.start_ai_session(
+            actor, wanted.repo, wanted.gpu_index, wanted.context, wanted.gpu_share, choice
+        )
+
+    def run_benchmark_settings(self, actor: str, bench_id: int) -> int | None:
+        """Start a benchmark's model as it ran for the benchmark: the Run button (#130).
+
+        When its files are no longer on the server, this makes a plan that downloads them first.
+        The admin approves it as any autotune plan.
+
+        Args:
+            actor: Name recorded in the audit log.
+            bench_id: The benchmark.
+
+        Returns:
+            None when the model starts, or the id of the autotune run with the plan.
+
+        Raises:
+            ValidationError: While autotune or a benchmark waits or runs, or when the model can't
+                start or be downloaded.
+        """
+        self._refuse_active_autotune()
+        if self.db.scalar(f"SELECT count(*) FROM benchmarks WHERE status IN {BENCH_ACTIVE!r}"):
+            raise ValidationError(
+                "A benchmark is waiting or running and uses the AI model. Wait for it, or cancel "
+                "it."
+            )
+        wanted = self.benchmark_settings(bench_id)
+        self.db.audit(actor, "ai.benchmark.run", wanted.repo, str(bench_id))
+        if wanted.on_server:
+            self.start_benchmark_settings(actor, bench_id)
+            return None
+        choice = wanted.choice
+        if choice.engine == "llamacpp" and not choice.model_file:
+            raise ValidationError(
+                f"This benchmark did not keep which GGUF file it used, and {wanted.repo} is no "
+                "longer on the server. Download it on the AI page first."
+            )
+        download, revision = self._download_step(
+            wanted.repo, wanted.revision, choice.engine, choice.model_file
+        )
+        label = autotune_mod.BACKEND_LABELS.get(choice.backend, choice.backend)
+        text = (
+            f"{label}, {wanted.quant}, {wanted.context:,} tokens per session, "
+            f"{choice.users} sessions: as benchmark {bench_id}"
+        )
+        with self.db.transaction():
+            run_id = self.db.scalar(
+                "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, "
+                "created_by, benchmark_id) VALUES (?, ?, 'coding', ?, 'planned', ?, ?) "
+                "RETURNING id",
+                [wanted.repo, revision, choice.users, actor, bench_id],
+            )
+            self.db.execute(
+                "INSERT INTO autotune_steps (run_id, position, kind, text, seconds, bytes, quant, "
+                "model_file) VALUES (?, 0, 'download', ?, ?, ?, ?, ?)",
+                [
+                    run_id,
+                    download["text"],
+                    download["seconds"],
+                    download["bytes"],
+                    wanted.quant,
+                    choice.model_file,
+                ],
+            )
+            self.db.execute(
+                "INSERT INTO autotune_steps (run_id, position, kind, status, text, quant, "
+                "model_file, engine, backend, image, tokens, sessions, benchmark_id, plus_score) "
+                "SELECT ?, 1, 'run', 'done', ?, ?, ?, ?, ?, ?, ?, ?, id, "
+                "CASE WHEN suite = 'humaneval' THEN plus_score END FROM benchmarks WHERE id = ?",
+                [
+                    run_id,
+                    text,
+                    wanted.quant,
+                    choice.model_file,
+                    choice.engine,
+                    choice.backend,
+                    choice.image,
+                    wanted.context,
+                    choice.users,
+                    bench_id,
+                ],
+            )
+            self.db.execute(
+                "INSERT INTO autotune_steps (run_id, position, kind, text, seconds) "
+                "VALUES (?, 2, 'finish', 'Start these settings.', ?)",
+                [run_id, autotune_mod.FINISH_SECONDS],
+            )
+        return run_id
 
     def latest_benchmarks(self) -> dict[str, list[dict[str, Any]]]:
         """Return each model's latest finished result per suite (for the headline).
@@ -2062,6 +2255,36 @@ class Service:
             "task_label": autotune_mod.TASK_TYPES[run["task_type"]].label,
         }
 
+    def _download_step(
+        self, repo: str, revision: str, engine: str, model_file: str
+    ) -> tuple[dict[str, Any], str]:
+        """Plan the download of a model that a run used and that is no longer on the server.
+
+        Args:
+            repo: The model.
+            revision: The commit it was used at.
+            engine: ``vllm`` or ``llamacpp``.
+            model_file: The GGUF file; "" for the safetensors weights.
+
+        Returns:
+            The step (``kind``, ``text``, ``seconds`` and ``bytes``), and the commit.
+
+        Raises:
+            ValidationError: When Hugging Face no longer has the model or the file.
+        """
+        info = self.hub.inspect(repo, revision, self.hf_token())
+        if engine == "llamacpp":
+            chosen = info.gguf_model(model_file)
+            size, name = chosen.bytes, chosen.quant or chosen.name
+        else:
+            size, name = info.total_bytes, autotune_mod.SAFETENSORS
+        seconds = size / max(self.autotune_facts().download_speed, 1.0)
+        text = (
+            f"Download {repo} {name}: {autotune_mod.gb_text(size)} download, "
+            f"{autotune_mod.time_text(seconds)}"
+        )
+        return {"kind": "download", "text": text, "seconds": seconds, "bytes": size}, info.revision
+
     def plan_use_settings(self, actor: str, step_id: int) -> int:
         """Plan to use the settings of a tested option again: "Use these settings".
 
@@ -2077,8 +2300,8 @@ class Service:
             The new run's id.
 
         Raises:
-            ValidationError: For a step that did not pass, a vLLM option whose weights are no
-                longer on the server, or while another run waits or runs.
+            ValidationError: For a step that did not pass, a model that Hugging Face no longer
+                has, or while another run waits or runs.
         """
         step = self.db.one(
             "SELECT * FROM autotune_steps WHERE id = ? AND kind = 'run' AND status = 'done'",
@@ -2096,19 +2319,10 @@ class Service:
             else local.has_safetensors
         )
         if not on_server:
-            if step["engine"] != "llamacpp":
-                raise ValidationError(
-                    f"The weights of {old['repo']} are no longer on the server. Download them on "
-                    "the AI page first."
-                )
-            info = self.hub.inspect(old["repo"], old["revision"], self.hf_token())
-            size = info.gguf_model(step["model_file"]).bytes
-            seconds = size / max(self.autotune_facts().download_speed, 1.0)
-            text = (
-                f"Download {old['repo']} {step['quant']}: {autotune_mod.gb_text(size)} download, "
-                f"{autotune_mod.time_text(seconds)}"
+            download, _ = self._download_step(
+                old["repo"], old["revision"], step["engine"], step["model_file"]
             )
-            steps.append({"kind": "download", "text": text, "seconds": seconds, "bytes": size})
+            steps.append(download)
         steps.append({"kind": "run", "status": "done", "text": step["text"]})
         steps.append(
             {
