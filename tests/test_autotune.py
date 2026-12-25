@@ -421,7 +421,7 @@ def test_the_service_adds_the_known_basalt_repository(amd_server, monkeypatch):
 
     from orbitalwindow import basalt
     from orbitalwindow.metrics import GpuStat
-    from orbitalwindow.models import parse_repo_info
+    from orbitalwindow.models import Space, parse_repo_info
 
     def inspect(repo, rev, token):
         """Return the Basalt repository or the GGUF one."""
@@ -436,6 +436,8 @@ def test_the_service_adds_the_known_basalt_repository(amd_server, monkeypatch):
     monkeypatch.setattr(amd_server.hub, "inspect", inspect)
     pack = basalt.Pack("gemma4", SHAPE, 13 * GIB, 0, 0)
     monkeypatch.setattr(amd_server.hub, "basalt_pack", lambda *args: pack)
+    # The plan leaves out a download that does not fit on the disk, so do not use the real disk.
+    monkeypatch.setattr(amd_server.models, "space", lambda: Space(10**12, 0, 100 * GIB))
     amd_server.db.set_setting("gpu_vendor", "nvidia")
     for name, count in (("RTX 4090", 0), ("RTX 5090", 1)):
         monkeypatch.setattr(
