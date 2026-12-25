@@ -53,4 +53,7 @@ Martin decided on #131 to make it one of the engines.
   loaded, so programs keep the name of the repository. The chat shows Magnitude's name.
 - Magnitude is young (0.3) and changes quickly. Test a new version before the pin changes: the start
   script reads the output of `magnitude models list --json`.
-- Autotune does not test Magnitude yet. That is the next step on #131.
+- Autotune tests Magnitude on NVIDIA and AMD, with the largest quant of the plan only: the quant
+  where it can help most. One more option adds about 30 minutes. The plan uses a context that
+  Magnitude has, because the load test fills each session. When Magnitude cannot run the model, the
+  step fails within a minute or two, and the plan continues.
