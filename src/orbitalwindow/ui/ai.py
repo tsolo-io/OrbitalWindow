@@ -16,7 +16,7 @@ from ..fit import CODING_CONTEXT, Estimate, Gpu, Verdict
 from ..gguf import preferred
 from ..users import ValidationError
 from .ai_session import session_card
-from .common import authenticate, frame, guarded, local_time, service
+from .common import authenticate, frame, guarded, local_time, power_saving_text, service
 
 MODEL_COLUMNS = [
     {"name": "repo", "label": "Model", "field": "repo", "align": "left"},
@@ -197,6 +197,21 @@ def ai_page(request: Request, benchmark: int | None = None) -> RedirectResponse 
             loaded = svc.benchmark_settings(benchmark)
     with frame(auth, "AI"):
         with ui.column().classes("w-full p-4 gap-4"):
+            with (
+                ui.card().classes("w-full border-l-4 border-warning") as power_card,
+                ui.row().classes("items-center gap-2 no-wrap"),
+            ):
+                ui.icon("power_off", color="warning")
+                power_text = ui.label()
+            power_card.set_visibility(False)
+
+            async def show_power_saving() -> None:
+                gpus = await run.io_bound(svc.gpus.stats)
+                text = power_saving_text(gpus or [])
+                power_text.set_text(text)
+                power_card.set_visibility(bool(text))
+
+            ui.timer(0.1, guarded(auth, show_power_saving), once=True)
             if loaded is not None:
                 ui.label(loaded_text(loaded, benchmark)).classes("text-body1")
             refresh_session = session_card(

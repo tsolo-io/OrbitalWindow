@@ -324,3 +324,22 @@ def help_icon(slug: str) -> None:
     """
     ui.button(icon="help_outline", on_click=lambda: ui.navigate.to(f"/help/{slug}", new_tab=True))\
         .props("flat round dense size=sm color=grey-7").tooltip("Help")  # fmt: skip
+
+
+def power_saving_text(gpus: list) -> str:
+    """Say which GPUs have power saving on, and what it can do to the AI model.
+
+    Args:
+        gpus: GPU statistics (``GpuStat``).
+
+    Returns:
+        The warning, or "" when no GPU has power saving on.
+    """
+    indexes = [str(gpu.index) for gpu in gpus if gpu.power_saving]
+    if not indexes:
+        return ""
+    which = f"GPU {indexes[0]}" if len(indexes) == 1 else f"GPUs {', '.join(indexes)}"
+    return (
+        f"Power saving is on for {which}. The GPU can disconnect and stop the AI model. "
+        "An administrator can turn power saving off (admin guide: GPU power saving)."
+    )
