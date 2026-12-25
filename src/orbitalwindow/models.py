@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx2
 
+from . import basalt as basalt_mod
 from . import gguf as gguf_mod
 from .fit import Shape
 from .gguf import GgufModel
@@ -107,23 +108,25 @@ class RepoInfo:
     license: str
     files: tuple[tuple[str, int], ...]  # (path, bytes) of the files that will be downloaded
     gguf: tuple[GgufModel, ...] = ()  # GGUF models (one per quantisation), for llama.cpp
+    packs: tuple[GgufModel, ...] = ()  # Basalt's packs
 
     def gguf_model(self, name: str) -> GgufModel:
-        """Return one of the repository's GGUF models.
+        """Return one of the repository's GGUF models or Basalt packs.
 
         Args:
-            name: Its file name (the first part of a split model), as listed in ``gguf``.
+            name: Its file name (the first part of a split model), as listed in ``gguf`` or
+                ``packs``.
 
         Returns:
             The model.
 
         Raises:
-            ValidationError: If the repository has no such GGUF file.
+            ValidationError: If the repository has no such file.
         """
-        for model in self.gguf:
+        for model in self.gguf + self.packs:
             if model.name == name:
                 return model
-        raise ValidationError(f"{self.repo} has no GGUF file {name}.")
+        raise ValidationError(f"{self.repo} has no model file {name}.")
 
     @property
     def total_bytes(self) -> int:
@@ -177,6 +180,7 @@ def parse_repo_info(data: dict[str, Any]) -> RepoInfo:
         license=licence if isinstance(licence, str) else ", ".join(licence),
         files=files,
         gguf=tuple(gguf_mod.group_files(siblings)),
+        packs=tuple(basalt_mod.packs(siblings)),
     )
 
 
@@ -284,6 +288,37 @@ class HubClient:
 
         return fetch
 
+    def basalt_pack(
+        self, repo: str, revision: str, name: str, token: str | None, seqs: int
+    ) -> basalt_mod.Pack | None:
+        """Read the facts of a Basalt pack on the Hub from its header.
+
+        Args:
+            repo: Model id, already validated.
+            revision: Commit.
+            name: The pack (its first part).
+            token: Hugging Face token, or None.
+            seqs: Requests served at the same time.
+
+        Returns:
+            The facts, or None when they can't be read.
+        """
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+
+        def read(offset: int, size: int) -> bytes:
+            """Fetch a part of the file; b"" on an error."""
+            ranged = headers | {"Range": f"bytes={offset}-{offset + size - 1}"}
+            try:
+                response = self._client.get(
+                    f"/{repo}/resolve/{revision}/{name}", headers=ranged, follow_redirects=True
+                )
+            except httpx2.HTTPError:
+                return b""
+            # 206 only: a 200 would be the whole pack, tens of GB.
+            return response.content if response.status_code == 206 else b""
+
+        return basalt_mod.read_pack(read, seqs)
+
     def gguf_shape(
         self, repo: str, revision: str, name: str, token: str | None, seqs: int = gguf_mod.SWA_SEQS
     ) -> Shape | None:
@@ -346,7 +381,39 @@ class LocalModel:
             The quant that the folder's marker names (autotune's choice), else the smallest; None
             if there is none.
         """
-        found = self.ggufs
+        return self._chosen(self.ggufs)
+
+    @property
+    def pack(self) -> GgufModel | None:
+        """Return the model's Basalt pack, chosen as ``gguf`` is.
+
+        Returns:
+            The pack, or None if there is none.
+        """
+        return self._chosen(self.packs)
+
+    def file_for(self, engine: str) -> GgufModel | None:
+        """Return the file that an engine loads.
+
+        Args:
+            engine: The AI engine.
+
+        Returns:
+            The GGUF file or the pack; None when there is none, and for vLLM (a folder).
+        """
+        if engine == "vllm":
+            return None
+        return self.pack if engine == "basalt" else self.gguf
+
+    def _chosen(self, found: list[GgufModel]) -> GgufModel | None:
+        """Return the file that the folder's marker names, else the smallest.
+
+        Args:
+            found: The files, smallest first.
+
+        Returns:
+            The file, or None for an empty list.
+        """
         try:
             chosen = (self.path / QUANT_MARKER).read_text().strip()
         except OSError:
@@ -385,15 +452,34 @@ class LocalModel:
         Returns:
             The models, smallest first.
         """
-        files = [
+        return gguf_mod.group_files(self._files("*.gguf"))
+
+    @property
+    def packs(self) -> list[GgufModel]:
+        """Return every Basalt pack in the folder.
+
+        Returns:
+            The packs, smallest first.
+        """
+        return basalt_mod.packs(self._files(f"*{basalt_mod.SUFFIX}"))
+
+    def _files(self, pattern: str) -> list[tuple[str, int]]:
+        """List the model files in the folder.
+
+        Args:
+            pattern: The names to look for.
+
+        Returns:
+            (path in the folder, bytes) of each file.
+        """
+        return [
             (str(file.relative_to(self.path)), file.stat().st_size)
-            for file in self.path.rglob("*.gguf")
+            for file in self.path.rglob(pattern)
             if HF_META_DIR not in file.relative_to(self.path).parts
         ]
-        return gguf_mod.group_files(files)
 
     def gguf_named(self, name: str) -> GgufModel:
-        """Return one GGUF model of the folder by its file name.
+        """Return one GGUF model or Basalt pack of the folder by its file name.
 
         Args:
             name: The file to load (the first part of a split model).
@@ -404,10 +490,10 @@ class LocalModel:
         Raises:
             ValidationError: When the folder has no such file.
         """
-        for found in self.ggufs:
+        for found in self.ggufs + self.packs:
             if found.name == name:
                 return found
-        raise ValidationError(f"{self.repo} has no GGUF file {name} on the server.")
+        raise ValidationError(f"{self.repo} has no model file {name} on the server.")
 
     @property
     def has_safetensors(self) -> bool:
@@ -502,8 +588,9 @@ class ModelLibrary:
         return self.root / repo
 
     def models(self) -> list[LocalModel]:
-        """List the downloaded models: folders ``<org>/<name>`` with a ``config.json`` or GGUF file.
+        """List the downloaded models: folders ``<org>/<name>`` with a model.
 
+        A model is a ``config.json``, a GGUF file or a Basalt pack.
         Returns:
             The models, sorted by id.
         """
@@ -521,7 +608,8 @@ class ModelLibrary:
                     marker = next(
                         (
                             file
-                            for file in folder.rglob("*.gguf")
+                            for pattern in ("*.gguf", f"*{basalt_mod.SUFFIX}")
+                            for file in folder.rglob(pattern)
                             if HF_META_DIR not in file.relative_to(folder).parts
                         ),
                         None,

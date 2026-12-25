@@ -69,3 +69,4 @@ Status is one of *proposed*, *accepted*, *superseded by NNNN*.
 | [0053](0053-ai-autotune.md) | AI autotune: task types, a plan to approve, and steps that download and run | proposed |
 | [0054](0054-keep-containerd-running.md) | Automatic updates do not restart containerd, and the web pages do not need the health check | proposed |
 | [0055](0055-magnitude-engine.md) | A third AI engine: Magnitude, for models larger than the GPU memory | proposed |
+| [0056](0056-basalt-engine.md) | A fourth AI engine: Basalt, for NVIDIA Blackwell GPUs | proposed |

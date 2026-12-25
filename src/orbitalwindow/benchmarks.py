@@ -75,7 +75,7 @@ class BenchmarkSettings:
     @property
     def quant(self) -> str:
         """Return the quant for the pages, for example ``Q4_K_M``; "safetensors" for vLLM."""
-        if self.choice.engine not in aisession.GGUF_ENGINES:
+        if self.choice.engine not in aisession.FILE_ENGINES:
             return "safetensors"
         return quant_of(self.choice.model_file)
 

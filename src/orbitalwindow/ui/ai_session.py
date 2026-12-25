@@ -9,7 +9,7 @@ from typing import Any
 
 from nicegui import run, ui
 
-from ..aisession import GGUF_ENGINES, MAX_USERS, MIN_USERS, SessionState
+from ..aisession import FILE_ENGINES, MAX_USERS, MIN_USERS, SessionState
 from ..fit import CODING_CONTEXT, GIB, SUGGESTED_CONTEXT
 from ..service import Service
 from ..users import ValidationError
@@ -195,7 +195,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                 return
             library = result[0]
             engine = await run.io_bound(svc.ai_engine)
-            uses_gguf = engine in GGUF_ENGINES
+            uses_file = engine in FILE_ENGINES
             engine_label.set_text(
                 {
                     "vllm": "AI engine: vLLM (safetensors models).",
@@ -204,13 +204,15 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                     "magnitude": "AI engine: Magnitude (GGUF models; the context is rounded down "
                     "to a size that Magnitude has, and the first start of a model takes some "
                     "minutes more).",
+                    "basalt": "AI engine: Basalt (.basalt models, RTX 50 series). The first start "
+                    "builds its image, which can take 30 minutes.",
                 }[engine]
             )
-            share_row.set_visibility(not uses_gguf)
+            share_row.set_visibility(not uses_file)
             options = [
                 model.repo
                 for model in library
-                if (model.gguf is not None if uses_gguf else model.has_safetensors)
+                if (model.file_for(engine) is not None if uses_file else model.has_safetensors)
             ]
             if options != model_in.options:
                 keep = model_in.value if model_in.value in options else None

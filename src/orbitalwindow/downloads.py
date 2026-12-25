@@ -131,7 +131,7 @@ class Downloader:
         if gguf is None and not info.has_safetensors:
             raise ValidationError(
                 f"{info.repo} has no weights in safetensors format (for vLLM)"
-                + (". Choose one of its GGUF files (for llama.cpp)." if info.gguf else ".")
+                + (". Choose one of its files." if info.gguf or info.packs else ".")
             )
         with self._db.transaction():
             if self._db.scalar(

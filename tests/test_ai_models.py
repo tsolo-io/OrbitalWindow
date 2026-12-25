@@ -435,7 +435,7 @@ def test_parse_repo_info_lists_gguf_models():
     sizes = [(m.quant, m.bytes) for m in found.gguf]
     assert sizes == [("Q4_K_M", 5027783488), ("Q8_0", 8709518112)]
     assert found.gguf_model("Qwen3-8B-Q8_0.gguf").quant == "Q8_0"
-    with pytest.raises(ValidationError, match="no GGUF file"):
+    with pytest.raises(ValidationError, match="no model file"):
         found.gguf_model("other.gguf")
 
 
@@ -460,7 +460,7 @@ def test_gguf_download_fetches_only_the_chosen_files(downloader):
     cmd = dl.download_command("Qwen/Qwen3-8B-GGUF", "def456", ("Qwen3-8B-Q4_K_M.gguf",))
     assert cmd.count("--include") == 1 and "Qwen3-8B-Q4_K_M.gguf" in cmd and "original/*" not in cmd
     found = gguf_info()
-    with pytest.raises(ValidationError, match="Choose one of its GGUF files"):
+    with pytest.raises(ValidationError, match="Choose one of its files"):
         downloader.queue(found, "boss")
     download_id = downloader.queue(found, "boss", found.gguf[0])
     row = downloader._db.one("SELECT * FROM model_downloads WHERE id = ?", [download_id])
