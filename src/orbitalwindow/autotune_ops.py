@@ -265,9 +265,6 @@ class AutotuneOps:
             run: The run.
             step: The best run step.
         """
-        if run.get("benchmark_id"):  # exactly as the benchmark ran, with its GPU share (#130)
-            self._svc.start_benchmark_settings(ACTOR, run["benchmark_id"])
-            return
         self._svc.save_ai_choice(
             ACTOR,
             run["repo"],

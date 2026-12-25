@@ -124,11 +124,8 @@ def choice_text(run_row: dict[str, Any]) -> str:
         run_row: The run, from ``Service.get_autotune``.
 
     Returns:
-        For example ``Quality: …. GPU memory only.``; empty for a run that only starts a
-        benchmark's model.
+        For example ``Quality: …. GPU memory only.``.
     """
-    if run_row["benchmark_id"]:
-        return ""
     texts = (PRIORITIES.get(run_row["priority"]), MEMORIES.get(run_row["memory"]))
     return " ".join(f"{text}." for text in texts if text)
 

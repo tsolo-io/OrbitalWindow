@@ -318,51 +318,6 @@ def test_cancel_keeps_the_results_so_far(service, run):
     assert ops.calls[-1] == ("apply", "rocm", "m-Q4_K_M.gguf")
 
 
-def benchmark_run(service) -> int:
-    """An approved plan of the Run button: download a benchmark's quant, then start it (#130)."""
-    run_id = service.db.scalar(
-        "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, created_by, "
-        "benchmark_id) VALUES (?, 'abc', 'coding', 2, 'queued', 'boss', 7) RETURNING id",
-        [REPO],
-    )
-    for position, (kind, state) in enumerate(
-        (("download", "planned"), ("run", "done"), ("finish", "planned"))
-    ):
-        service.db.execute(
-            "INSERT INTO autotune_steps (run_id, position, kind, status, text, model_file, engine, "
-            "backend, tokens, sessions) VALUES (?, ?, ?, ?, 'x', 'm-Q6_K.gguf', 'llamacpp', "
-            "'rocm', 8192, 2)",
-            [run_id, position, kind, state],
-        )
-    return run_id
-
-
-@pytest.mark.parametrize("outcome", ["done", "failed", "cancelled"])
-def test_a_benchmark_starts_only_after_its_download(service, outcome):
-    """There is no choice, so 8,192 tokens and no speed are fine. Without the files, nothing
-    stops the model that runs now, and nothing is deleted."""
-    run_id = benchmark_run(service)
-    ops = FakeOps()
-    tuner = Autotuner(service.db, ops)
-    tuner.step()  # queues the download
-    download_id = steps(service, run_id)[0]["download_id"]
-    if outcome == "cancelled":
-        service.db.execute("UPDATE autotune_runs SET status = 'cancelling'")
-    else:
-        ops.downloads[download_id] = {"status": outcome, "error": ""}
-        tuner.step()
-    tuner.step()
-    row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run_id])
-    applied = [call for call in ops.calls if call[0] in ("apply", "keep")]
-    if outcome == "done":
-        assert applied == [("apply", "rocm", "m-Q6_K.gguf")]
-        assert row["status"] == "done" and row["best_step"] and not row["error"]
-    else:
-        assert not applied and row["best_step"] is None
-        assert row["status"] == ("done" if outcome == "failed" else "cancelled")
-        assert row["error"] == "The model was not downloaded."
-
-
 def test_a_model_that_never_gets_ready(service, run):
     ops = FakeOps()
     tuner = Autotuner(service.db, ops)
