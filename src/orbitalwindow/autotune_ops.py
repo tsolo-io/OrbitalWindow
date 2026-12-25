@@ -240,7 +240,7 @@ class AutotuneOps:
         """
         model = self._svc._local_model(repo)
         deleted = []
-        for quant in model.ggufs:
+        for quant in model.ggufs + model.packs:
             if quant.name == model_file or quant.name not in downloaded:
                 continue
             for name in quant.files:
@@ -254,6 +254,8 @@ class AutotuneOps:
                         parent.rmdir()
             deleted.append(quant.name)
             self._svc.db.audit(ACTOR, "ai.model.delete", repo, quant.name)
+        if deleted and all(m.repo != repo for m in self._svc.models.models()):
+            self._svc.models.delete(repo)  # only the download's metadata is left
         return deleted
 
     def apply(self, run: dict[str, Any], step: dict[str, Any]) -> None:

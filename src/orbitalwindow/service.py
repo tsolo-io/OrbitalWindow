@@ -129,14 +129,14 @@ BENCHMARK_SQL = (
 
 
 def _basalt_estimate(
-    file: GgufModel, pack: basalt.Pack | None, context: int, users: int
+    size: int, pack: basalt.Pack | None, context: int, users: int
 ) -> fit_mod.Estimate:
     """Estimate the GPU memory of a Basalt session.
 
     Basalt's memory follows the context as llama.cpp's does, so its overhead and share are used.
 
     Args:
-        file: The pack.
+        size: Bytes of the file.
         pack: Its facts, or None when they could not be read.
         context: Tokens per session.
         users: Requests at the same time.
@@ -145,7 +145,7 @@ def _basalt_estimate(
         The estimate; without the facts, the size of the file only.
     """
     return fit_mod.estimate(
-        pack.weights if pack else file.bytes,
+        pack.weights if pack else size,
         None,
         context,
         pack.shape if pack else None,
@@ -1019,7 +1019,9 @@ class Service:
                 pack = self.hub.basalt_pack(
                     info.repo, info.revision, chosen.name, token, self.ai_users()
                 )
-                estimate = _basalt_estimate(chosen, pack, fit_mod.DEFAULT_CONTEXT, self.ai_users())
+                estimate = _basalt_estimate(
+                    chosen.bytes, pack, fit_mod.DEFAULT_CONTEXT, self.ai_users()
+                )
                 return estimate, fit_mod.check(estimate, self.model_gpu(), self.host_free())
             shape = self.hub.gguf_shape(
                 info.repo, info.revision, chosen.name, token, self.ai_users()
@@ -1081,7 +1083,7 @@ class Service:
             users = self.ai_users()
         if found is not None and found.name.endswith(basalt.SUFFIX):
             pack = basalt.read_file(str(model.path / found.name), users)
-            return _basalt_estimate(found, pack, context, users)
+            return _basalt_estimate(found.bytes, pack, context, users)
         if found is not None:
             shape = gguf_mod.shape_of_file(str(model.path / found.name), users)
             layout = gguf_mod.layout_of_files([str(model.path / name) for name in found.files])
@@ -2106,7 +2108,8 @@ class Service:
             info: The inspected repository.
 
         Returns:
-            One candidate for each GGUF quant, and one for the safetensors weights.
+            One candidate for each GGUF quant, one for the safetensors weights, and one for each
+            Basalt file, also from the Basalt repository that we know for this model.
         """
         local = next((m for m in self.models.models() if m.repo == info.repo), None)
         local_names = {model.name for model in local.ggufs} if local else set()
@@ -2129,7 +2132,44 @@ class Service:
                     local=bool(local and local.has_safetensors),
                 )
             )
-        return found
+        return found + self._autotune_packs(info)
+
+    def _autotune_packs(self, info: RepoInfo) -> list[autotune_mod.Candidate]:
+        """List the Basalt files of a model.
+
+        Args:
+            info: The inspected repository.
+
+        Returns:
+            The files of the repository itself, else those of the Basalt repository that we know
+            for the model, when this server's GPU can run them.
+        """
+        source, prefix = info, ""
+        if not info.packs:
+            known, gpu = basalt.known_packs(info.repo), self.model_gpu()
+            if known is None or gpu is None or not basalt.BLACKWELL_RE.search(gpu.name):
+                return []
+            repo, prefix = known
+            try:
+                source = self.inspect_model(repo)
+            except ValidationError as exc:
+                log.warning("autotune plans without Basalt: %s", exc)
+                return []
+        local = next((m for m in self.models.models() if m.repo == source.repo), None)
+        names = {pack.name for pack in local.packs} if local else set()
+        other = source.repo != info.repo
+        return [
+            autotune_mod.Candidate(
+                pack.quant or pack.name,
+                pack.name,
+                pack.bytes,
+                local=pack.name in names,
+                repo=source.repo if other else "",
+                revision=source.revision if other else "",
+            )
+            for pack in source.packs
+            if pack.name.startswith(prefix)
+        ]
 
     def _autotune_estimator(self, info: RepoInfo, sessions: int) -> autotune_mod.Estimator:
         """Return a function that estimates a candidate's GPU memory, as the AI session runs it.
@@ -2149,12 +2189,23 @@ class Service:
         shapes: dict[str, fit_mod.Shape | None] = {}
         layouts: dict[str, gguf_mod.Layout | None] = {}
         configs: dict[str, Any] = {}
+        packs: dict[str, basalt.Pack | None] = {}
 
         def estimate(candidate: autotune_mod.Candidate, tokens: int) -> fit_mod.Estimate:
             if candidate.engine == "vllm":
                 if "config" not in configs:
                     configs["config"] = self.hub.config(info.repo, info.revision, token)
                 return fit_mod.estimate(candidate.bytes, configs["config"], tokens, seqs=sessions)
+            if candidate.engine == "basalt":
+                if candidate.name not in packs:
+                    packs[candidate.name] = self.hub.basalt_pack(
+                        candidate.repo or info.repo,
+                        candidate.revision or info.revision,
+                        candidate.name,
+                        token,
+                        sessions,
+                    )
+                return _basalt_estimate(candidate.bytes, packs[candidate.name], tokens, sessions)
             if "shape" not in shapes:
                 shapes["shape"] = self.hub.gguf_shape(
                     info.repo, info.revision, candidate.name, token, sessions
@@ -2246,8 +2297,9 @@ class Service:
                     image = engine_image(self.settings, option.engine, vendor, option.backend)
                 self.db.execute(
                     "INSERT INTO autotune_steps (run_id, position, kind, text, seconds, bytes, "
-                    "quant, model_file, engine, backend, image, tokens, sessions, host_bytes) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "quant, model_file, engine, backend, image, tokens, sessions, host_bytes, "
+                    "repo, revision) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [
                         run_id,
                         position,
@@ -2263,6 +2315,8 @@ class Service:
                         option.tokens if option else None,
                         option.sessions if option else None,
                         option.host_bytes if option else 0,
+                        step.repo,
+                        step.revision,
                     ],
                 )
         detail = f"{task_type} sessions={number} priority={priority} memory={memory}"
@@ -2455,6 +2509,8 @@ class Service:
         if step is None:
             raise ValidationError("Only an option that passed its tests can be used.")
         old = self.db.one("SELECT * FROM autotune_runs WHERE id = ?", [step["run_id"]])
+        if step["repo"]:  # Basalt's own repository: the new run is for that model
+            old = old | {"repo": step["repo"], "revision": step["revision"]}
         self._refuse_active_autotune()
         local = next((m for m in self.models.models() if m.repo == old["repo"]), None)
         steps: list[dict[str, Any]] = []

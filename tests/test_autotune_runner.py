@@ -187,6 +187,56 @@ def test_full_run(service, run):
     assert ("start", "rocm", "m-Q4_K_M.gguf", 131_072) in ops.calls
 
 
+@pytest.mark.parametrize("basalt_wins", [True, False])
+def test_a_step_with_its_own_repository(service, run, basalt_wins):
+    """A Basalt step downloads, runs and starts its own repository; losers go from both."""
+    ops = FakeOps()
+    seen = []
+    monitor = {
+        "queue_download": lambda repo, revision, file: seen.append((repo, revision, file)),
+        "launch_tests": lambda run, step: seen.append(("tests", run["repo"])),
+        "queue_humaneval": lambda repo: seen.append(("humaneval", repo)),
+        "keep_quant": lambda repo, file, files: seen.append(("keep", repo, file, files)),
+        "apply": lambda run, step: seen.append(("apply", run["repo"], run["revision"])),
+    }
+    for name, record in monitor.items():
+        original = getattr(ops, name)
+        setattr(ops, name, lambda *a, o=original, r=record: (r(*a), o(*a))[1])
+    ids = [step["id"] for step in steps(service, run)]
+    # The download and the last run become Basalt's; the first runs passed before.
+    service.db.execute(
+        "UPDATE autotune_steps SET repo = 'j/M-Basalt', revision = 'def', "
+        "model_file = 'M-NVFP4.basalt', backend = 'basalt' WHERE id IN (?, ?)",
+        [ids[2], ids[3]],
+    )
+    service.db.execute(
+        "UPDATE autotune_steps SET status = 'done', errors = 0, plus_score = 0.85, "
+        "session_tokens_per_second = 40 WHERE id IN (?, ?)",
+        [ids[0], ids[1]],
+    )
+    tuner = Autotuner(service.db, ops)
+    tuner.step()
+    ops.downloads[1]["status"] = "done"
+    tuner.step()
+    tuner.step()  # start
+    assert ops.state.repo == "j/M-Basalt"
+    ops.state = SessionState("running", repo="j/M-Basalt")
+    tuner.step()
+    ops.results[ids[3]] = result(90.0 if basalt_wins else 20.0)
+    tuner.step()
+    ops.benchmarks[1] |= {"status": "done", "plus_score": 0.85}
+    tuner.step()
+    tuner.step()  # finish
+    basalt = ("j/M-Basalt", "def")
+    assert seen == [
+        (*basalt, "M-NVFP4.basalt"),
+        ("tests", "j/M-Basalt"),
+        ("humaneval", "j/M-Basalt"),
+        ("keep", "j/M-Basalt", "M-NVFP4.basalt" if basalt_wins else "", ["M-NVFP4.basalt"]),
+        ("apply", *(basalt if basalt_wins else (REPO, "abc"))),
+    ]
+
+
 def test_quality_beats_speed_beyond_one_point(service, run):
     """The fastest option loses when its HumanEval+ is more than 1 point below the best."""
     ops = FakeOps()
@@ -241,7 +291,7 @@ def test_failures_do_not_stop_the_run(service, run):
     row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run])
     assert (row["status"], row["best_step"]) == ("done", None)
     assert row["error"] == "No option passed the tests."
-    assert ("keep", "") in ops.calls and not any(c[0] == "apply" for c in ops.calls)
+    assert not any(c[0] in ("keep", "apply") for c in ops.calls)  # nothing came, nothing goes
 
 
 def test_cancel_keeps_the_results_so_far(service, run):

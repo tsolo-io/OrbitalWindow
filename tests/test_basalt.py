@@ -248,6 +248,32 @@ def test_fit(service, pack_on_disk, blackwell, monkeypatch):
     assert estimate.experts == 17 * GIB and verdict.level == "host"
 
 
+@pytest.mark.parametrize(
+    ("quant", "bits"),
+    [("NVFP4", 4), ("NVFP4-DQ6_K", 4), ("MXFP8", 8), ("F8", 8), ("UD-IQ1_M", 1), ("", None)],
+)
+def test_bits(quant, bits):
+    """The name says the bits; autotune leaves out the files with fewer than 4."""
+    assert basalt.bits(quant) == bits
+
+
+@pytest.mark.parametrize(
+    ("repo", "found"),
+    [
+        ("Qwen/Qwen4-35B-A3B", "jesdga/Qwen4-35B-A3B-Basalt"),
+        ("unsloth/Qwen4-35B-A3B-GGUF", "jesdga/Qwen4-35B-A3B-Basalt"),
+        ("bartowski/Qwen_Qwen4-35B-A3B-GGUF", "jesdga/Qwen4-35B-A3B-Basalt"),
+        ("google/gemma-4-12B-it", "jesdga/Gemma-4-Basalt"),
+        ("someone/Qwen4-35B-A3B-Uncensored-GGUF", None),
+        ("Qwen/Qwen3-8B", None),
+    ],
+)
+def test_known_packs(repo, found):
+    """The same model in another format is found; a changed model is not."""
+    known = basalt.known_packs(repo)
+    assert (known and known[0]) == found
+
+
 def test_build_context():
     """The files of the release move to the top of the build context."""
     archive = io.BytesIO()
