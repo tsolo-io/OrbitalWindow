@@ -22,6 +22,7 @@ import docker
 
 from . import aisession, pg
 from .config import Settings
+from .dockerstate import member_names
 
 log = logging.getLogger(__name__)
 
@@ -252,7 +253,7 @@ class Chat:
             if network.name != aisession.NETWORK:
                 continue
             network.reload()
-            present = {member.name for member in network.containers}
+            present = member_names(network)
             for name in wanted:
                 if name in present:
                     continue

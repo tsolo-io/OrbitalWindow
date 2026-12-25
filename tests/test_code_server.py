@@ -116,7 +116,7 @@ def code(settings):
     images.get.side_effect = docker.errors.ImageNotFound("no")
     network = MagicMock()
     network.name = "ow-cnet-user1"
-    network.containers = []
+    network.attrs = {"Containers": {}}
     client = SimpleNamespace(containers=FakeContainers(), images=images, networks=MagicMock())
     client.networks.list.return_value = []
     client.networks.create.return_value = network

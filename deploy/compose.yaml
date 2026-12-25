@@ -68,8 +68,9 @@ services:
         condition: service_completed_successfully
     security_opt: ["no-new-privileges:true"]
 
-  # Creates Traefik's default certificate, signed by a private CA, and Traefik's TLS configuration
-  # (see traefik/make-cert.sh). Only this container sees the CA's key (ow-traefik-ca).
+  # Creates Traefik's default certificate, signed by a private CA, and Traefik's configuration file
+  # with this certificate and the route to the web pages (see traefik/make-cert.sh). Only this
+  # container sees the CA's key (ow-traefik-ca).
   certs:
     image: alpine:3.22
     container_name: ow-certs

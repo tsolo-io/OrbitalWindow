@@ -26,6 +26,7 @@ import docker
 
 from .config import Settings
 from .desktops import LABEL_GROUPS, LABEL_MANAGED, LABEL_ROLE, LABEL_USER
+from .dockerstate import member_names
 from .userenv import LABEL_ENV, NAMES_VAR, RESERVED, env_hash
 
 log = logging.getLogger(__name__)
@@ -328,7 +329,7 @@ class CodeServers:
                 if net.name != code_network_name(name):
                     continue
                 net.reload()
-                for container in net.containers:
+                for container in member_names(net):
                     with contextlib.suppress(docker.errors.APIError):
                         net.disconnect(container, force=True)
                 net.remove()
@@ -386,7 +387,7 @@ class CodeServers:
         """
         network.reload()
         traefik = self._settings.traefik_container
-        if any(c.name == traefik for c in network.containers):
+        if traefik in member_names(network):
             return
         try:
             network.connect(traefik)

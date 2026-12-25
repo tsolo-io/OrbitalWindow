@@ -345,7 +345,7 @@ class Backups:
         """Remove a backup container left by a restart, then start the daily backup thread."""
         try:
             for container in self._client.containers.list(
-                all=True, filters={"label": f"{LABEL_ROLE}={ROLE}"}
+                all=True, filters={"label": f"{LABEL_ROLE}={ROLE}"}, ignore_removed=True
             ):
                 log.warning("removing %s, left by a restart during a backup", container.name)
                 container.remove(force=True)

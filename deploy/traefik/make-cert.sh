@@ -26,10 +26,39 @@ names=$(echo "$host ${OW_HOSTNAME_ALIASES:-}" | tr ',' ' ' | xargs)
 days=825
 now=$(date +%s)
 cd /certs
+
+# Write Traefik's file configuration: the default certificate, and the route to the web pages.
+# The route is also in the service's labels, but Traefik drops the address of a container that is
+# unhealthy. With this one, the pages stay available when only the health checks fail (#133).
+write_config() {
+    cat > tls.yaml.tmp <<'EOF'
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /certs/default.crt
+        keyFile: /certs/default.key
+http:
+  routers:
+    ow-ui:
+      rule: PathPrefix(`/`)
+      priority: 2
+      entryPoints: [websecure]
+      service: ow-ui
+  services:
+    ow-ui:
+      loadBalancer:
+        servers:
+          - url: http://orbitalwindow:8000
+EOF
+    mv tls.yaml.tmp tls.yaml
+}
+
 if [ -s tls.yaml ] && [ -s default.crt ] && [ -s default.key ] \
     && [ -s ca.crt ] && cmp -s ca.crt /ca/ca.crt \
     && [ "$(cat hostname 2>/dev/null)" = "$names" ] \
     && [ "$(cat expires 2>/dev/null || echo 0)" -gt $((now + 30 * 86400)) ]; then
+    write_config
     echo "certificate for $names exists"
     exit 0
 fi
@@ -68,7 +97,5 @@ mv default.crt.tmp default.crt
 cp /ca/ca.crt ca.crt
 echo "$names" > hostname
 echo $((now + days * 86400)) > expires
-printf '%s\n' "tls:" "  stores:" "    default:" "      defaultCertificate:" \
-    "        certFile: /certs/default.crt" "        keyFile: /certs/default.key" > tls.yaml.tmp
-mv tls.yaml.tmp tls.yaml
+write_config
 echo "created a certificate for $names, signed by the OrbitalWindow CA"
