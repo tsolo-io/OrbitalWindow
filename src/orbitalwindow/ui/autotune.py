@@ -124,8 +124,8 @@ def choice_text(run_row: dict[str, Any]) -> str:
         run_row: The run, from ``Service.get_autotune``.
 
     Returns:
-        For example ``Quality: …. GPU memory only.``; empty for a run that only starts a
-        benchmark's model.
+        For example ``Quality: …. GPU memory only.``; empty for an old run that only
+        started a benchmark's model (#130).
     """
     if run_row["benchmark_id"]:
         return ""

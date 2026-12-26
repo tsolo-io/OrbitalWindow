@@ -66,12 +66,16 @@ for a task type and keeps the results, so that an admin can go back to tested se
   - Tokens per session above the minimum still do not count. The page names a tested option with
     more tokens than the best one, so the admin can take it.
   - Each run step and benchmark stores the GPU and system memory that the model really used.
-- **Run a benchmark's model again (#130, added 2026-12-24):** each session and benchmark keeps its
-  full settings: engine, backend, GGUF file, sessions, engine image and the model's commit. The Run
-  button on a benchmark report starts exactly these, with the recorded image and not the current
-  one. They become the AI settings, as for an autotune winner. When the files are gone, the button
-  makes an autotune run of only a download and a finish step (`autotune_runs.benchmark_id`), so
-  there is one queue and one approval for such work. This run chooses and deletes nothing.
+- **Load a benchmark's settings (#130, added 2026-12-25):** each session and benchmark keeps its full
+  settings: engine, backend, GGUF file, sessions, engine image and the model's commit. The Load
+  button on a benchmark report makes them the AI settings and fills in the form of the AI page. It
+  starts nothing. The first version (2026-12-24) was a Run button that started the model with the
+  recorded engine image. Martin preferred Load (on PR #135): the model then gets the current engine
+  version, and the button does not promise the same result. The column `autotune_runs.benchmark_id`
+  of the first version stays in the database, but new runs do not use it.
+- **No list of tested recipes (#99, added 2026-12-25):** OrbitalWindow ships the tools and not the
+  results, because models change too fast to keep a list correct. Each server keeps its own results
+  in its benchmarks.
 
 ## Consequences
 - An admin gets tested settings for their own server without knowing about engines and quants.

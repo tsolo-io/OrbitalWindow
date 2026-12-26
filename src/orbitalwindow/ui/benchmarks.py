@@ -105,8 +105,8 @@ def settings_text(row: dict[str, Any]) -> str:
     return f"GPU {row['gpu_index']} · {row['context']:,} tokens{share}"
 
 
-def run_text(wanted: BenchmarkSettings) -> list[str]:
-    """Say what the Run button does, for its confirmation.
+def load_text(wanted: BenchmarkSettings) -> list[str]:
+    """Say what the Load button does, for its confirmation.
 
     Args:
         wanted: The benchmark's settings.
@@ -117,28 +117,35 @@ def run_text(wanted: BenchmarkSettings) -> list[str]:
     choice = wanted.choice
     share = f", {wanted.gpu_share:.0%} of the GPU memory" if wanted.gpu_share else ""
     lines = [
-        f"{BACKEND_LABELS.get(choice.backend, choice.backend)}, {wanted.quant}, "
-        f"{wanted.context:,} tokens per session, {choice.users} sessions{share}. These become "
-        "the AI settings."
+        f"{BACKEND_LABELS.get(choice.backend, choice.backend)}, {wanted.quant}, GPU "
+        f"{wanted.gpu_index}, {wanted.context:,} tokens per session, {choice.users} sessions"
+        f"{share}."
     ]
     if wanted.missing:
         lines.append(
             f"This older benchmark did not keep its {', '.join(wanted.missing)}. The AI settings "
-            "of now are used, so the model can differ from the benchmark."
+            "of now are used for them."
         )
     if wanted.on_server:
-        lines.append("This stops the running model for all users.")
+        lines.append(
+            "These become the AI settings. A running model keeps running: stop it and press Start "
+            "on the AI page to use them."
+        )
     else:
         lines.append(
-            "The model's files are no longer on the server. OrbitalWindow makes a plan that "
-            "downloads them first. The running model stops only after you approve the plan and "
-            "the download is complete."
+            "The model's files are no longer on the server. The AI page opens with the download "
+            "filled in. After the download, load this benchmark again."
         )
+    used = f" The benchmark used {choice.image}." if choice.image else ""
+    lines.append(
+        "The model starts with the engine version of now, so the speed and the answers can differ "
+        f"from the benchmark.{used}"
+    )
     return lines
 
 
-def add_run_button(auth: PageAuth, bench_id: int) -> None:
-    """Add the button that starts a benchmark's model as it ran for the benchmark (#130).
+def add_load_button(auth: PageAuth, bench_id: int) -> None:
+    """Add the button that loads a benchmark's settings into the AI page (#130).
 
     Args:
         auth: Session of the page (an AI manager or admin).
@@ -146,17 +153,19 @@ def add_run_button(auth: PageAuth, bench_id: int) -> None:
     """
     svc = service()
 
-    async def on_run() -> None:
-        """Ask for confirmation, then start the model or open the plan with its download."""
+    async def on_load() -> None:
+        """Ask for confirmation, save the AI settings and open the AI page."""
         try:
             wanted = await run.io_bound(svc.benchmark_settings, bench_id)
             with ui.dialog() as dialog, ui.card():
-                ui.label(f"Run {wanted.repo} as in this benchmark?").classes("text-h6")
-                for line in run_text(wanted):
+                ui.label(f"Load the settings of this benchmark of {wanted.repo}?").classes(
+                    "text-h6"
+                )
+                for line in load_text(wanted):
                     ui.label(line)
                 with ui.row():
                     ui.button(
-                        "Run" if wanted.on_server else "Make a plan",
+                        "Load" if wanted.on_server else "Open the download",
                         on_click=lambda: dialog.submit(True),
                     ).props("no-caps")
                     ui.button("Cancel", on_click=lambda: dialog.submit(False)).props("no-caps flat")
@@ -164,18 +173,17 @@ def add_run_button(auth: PageAuth, bench_id: int) -> None:
                 return
             user = auth.check()  # the page is for every user, so it does not check this right
             if user is None or not user.can_manage_ai:
-                ui.notify("Only AI managers and admins can run a model.", type="negative")
+                ui.notify("Only AI managers and admins can load settings.", type="negative")
                 return
-            button.props("loading")
-            plan = await run.io_bound(svc.run_benchmark_settings, auth.user.name, bench_id)
+            await run.io_bound(svc.load_benchmark_settings, auth.user.name, bench_id)
         except ValidationError as exc:
             ui.notify(str(exc), type="negative", multi_line=True)
             return
-        finally:
-            button.props(remove="loading")
-        ui.navigate.to("/ai/autotune" if plan else "/ai")
+        ui.navigate.to(f"/ai?benchmark={bench_id}")
 
-    button = ui.button("Run", icon="play_arrow", on_click=guarded(auth, on_run)).props("no-caps")
+    ui.button("Load", icon="upload", on_click=guarded(auth, on_load)).props("no-caps").tooltip(
+        "Use the settings of this benchmark for the AI model"
+    )
 
 
 @ui.page("/benchmarks")
@@ -260,7 +268,7 @@ def benchmark_report(request: Request, bench_id: int) -> RedirectResponse | None
                 ui.label(f"{row['suite_label']}: {row['repo']}").classes("text-h5")
                 ui.space()
                 if auth.user.can_manage_ai and row["status"] == "done":
-                    add_run_button(auth, bench_id)
+                    add_load_button(auth, bench_id)
             with ui.card().classes("w-full"):
                 with ui.row().classes("gap-12"):
                     for label, value in (

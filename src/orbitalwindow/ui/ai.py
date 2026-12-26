@@ -4,11 +4,14 @@
 
 """AI managers: the AI session, and the model library (disk space, models, downloads)."""
 
+import contextlib
+
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
 from ..aisession import FILE_ENGINES
+from ..benchmarks import BenchmarkSettings
 from ..fit import CODING_CONTEXT, Estimate, Gpu, Verdict
 from ..gguf import preferred
 from ..users import ValidationError
@@ -151,12 +154,34 @@ def gb(size: int | None) -> str:
     return f"{size / 1024**3:.1f} GB" if size >= 1024**3 / 10 else f"{size / 1024**2:.0f} MB"
 
 
+def loaded_text(loaded: BenchmarkSettings, bench_id: int | None) -> str:
+    """Say what to do after the Load button of a benchmark.
+
+    Args:
+        loaded: The benchmark's settings.
+        bench_id: The benchmark.
+
+    Returns:
+        One or two sentences.
+    """
+    if loaded.on_server:
+        return (
+            f"The settings of benchmark {bench_id} are loaded. Press Start to use them. If a "
+            "model is running, stop it first."
+        )
+    return (
+        f"The model of benchmark {bench_id} is not on the server. Download it below "
+        f"({loaded.quant}), then load the benchmark again."
+    )
+
+
 @ui.page("/ai")
-def ai_page(request: Request) -> RedirectResponse | None:
+def ai_page(request: Request, benchmark: int | None = None) -> RedirectResponse | None:
     """Render the AI page (session and model library) for AI managers and admins.
 
     Args:
         request: The incoming page request.
+        benchmark: Fill in the forms with the settings of this benchmark (its Load button).
 
     Returns:
         A redirect if not logged in as an AI manager or admin, else None (the page is rendered).
@@ -166,6 +191,10 @@ def ai_page(request: Request) -> RedirectResponse | None:
         return auth
     svc = service()
     actor = auth.user.name
+    loaded = None
+    if benchmark is not None:
+        with contextlib.suppress(ValidationError):  # an old link: show the page as usual
+            loaded = svc.benchmark_settings(benchmark)
     with frame(auth, "AI"):
         with ui.column().classes("w-full p-4 gap-4"):
             with (
@@ -183,7 +212,11 @@ def ai_page(request: Request) -> RedirectResponse | None:
                 power_card.set_visibility(bool(text))
 
             ui.timer(0.1, guarded(auth, show_power_saving), once=True)
-            refresh_session = session_card(auth, svc)
+            if loaded is not None:
+                ui.label(loaded_text(loaded, benchmark)).classes("text-body1")
+            refresh_session = session_card(
+                auth, svc, loaded if loaded and loaded.on_server else None
+            )
             with ui.row().classes("items-center gap-2"):
                 ui.icon("insights").classes("text-grey-8")
                 ui.link("AI usage: requests and tokens per user, model and day", "/ai/usage")
@@ -225,6 +258,9 @@ def ai_page(request: Request) -> RedirectResponse | None:
                 info_box = ui.column().classes("gap-1")
                 # The weights to download: "" for safetensors, else a GGUF file (set by Inspect).
                 choice = {"gguf": ""}
+                if loaded is not None and not loaded.on_server:
+                    repo_in.set_value(loaded.repo)
+                    rev_in.set_value("" if loaded.revision == "main" else loaded.revision)
 
             ui.label("Downloads").classes("text-h6")
             downloads = ui.table(columns=DOWNLOAD_COLUMNS, rows=[], row_key="id").classes("w-full")
@@ -580,6 +616,12 @@ def ai_page(request: Request) -> RedirectResponse | None:
                     first = (
                         best.name if best and (engine in FILE_ENGINES or "" not in options) else ""
                     )
+                    if (
+                        loaded is not None
+                        and loaded.repo == info.repo
+                        and loaded.choice.model_file in options
+                    ):
+                        first = loaded.choice.model_file
                     choice["gguf"] = first
                     weights = ui.select(options, label="Weights to download", value=first).classes(
                         "min-w-[24rem]"

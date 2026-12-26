@@ -117,8 +117,8 @@ ENGINE_VENDORS = {
     "magnitude": ("nvidia", "amd"),
     "basalt": ("nvidia",),  # and only Blackwell: see start_ai_session
 }
-# A benchmark with its run time, and the first autotune run that has it ("Use these settings" and
-# the Run button copy the step to a new run).
+# A benchmark with its run time, and the first autotune run that has it ("Use these settings"
+# copies the step to a new run).
 BENCHMARK_SQL = (
     "SELECT b.*, "
     "extract(epoch FROM coalesce(b.finished_at, localtimestamp) - b.started_at) AS seconds, "
@@ -1844,7 +1844,7 @@ class Service:
         return row | {"suite_label": SUITES[row["suite"]].label} if row else None
 
     def benchmark_settings(self, bench_id: int) -> BenchmarkSettings:
-        """Return the settings that a benchmark's model ran with, to start it again (#130).
+        """Return the settings that a benchmark's model ran with, for the Load button (#130).
 
         Older benchmarks did not keep all settings: the AI settings of now replace those.
 
@@ -1921,23 +1921,37 @@ class Service:
         self.db.set_setting("ai_users", str(choice.users))
         self.db.audit(actor, "ai.users", detail=str(choice.users))
 
-    def start_benchmark_settings(self, actor: str, bench_id: int) -> None:
-        """Stop the AI session and start a benchmark's model as it ran for the benchmark.
+    def load_benchmark_settings(self, actor: str, bench_id: int) -> BenchmarkSettings:
+        """Make a benchmark's settings the AI settings: the Load button (#130).
+
+        It starts nothing, and a running model keeps running. The AI page then shows the values
+        that are not AI settings (model, GPU, tokens, GPU share) in its form. A start uses the
+        engine version of now, not the one of the benchmark.
+
+        The GPU and the backend are checked also when the model's files are gone: without the check,
+        an admin would download a large model and only then get the refusal. In that case nothing
+        changes, so there is no audit entry; the download has its own.
 
         Args:
             actor: Name recorded in the audit log.
             bench_id: The benchmark.
 
+        Returns:
+            The settings. When the model's files are not on the server, nothing was changed.
+
         Raises:
-            ValidationError: When the model's files or its GPU are not here, or the session can't
-                start. Checks that need no start come first: the running model then goes on.
+            ValidationError: While autotune or a benchmark waits or runs, or when the settings
+                don't suit this server.
         """
+        self._refuse_active_autotune()
+        if self.db.scalar(f"SELECT count(*) FROM benchmarks WHERE status IN {BENCH_ACTIVE!r}"):
+            raise ValidationError(
+                "A benchmark is waiting or running and uses the AI settings. Wait for it, or "
+                "cancel it."
+            )
         wanted = self.benchmark_settings(bench_id)
         choice = wanted.choice
-        if not wanted.on_server:
-            raise ValidationError(f"{choice.model_file or wanted.repo} is not on the server.")
-        gpus = self._ai_gpus(choice.engine)
-        if wanted.gpu_index not in {gpu.index for gpu in gpus}:
+        if wanted.gpu_index not in {gpu.index for gpu in self._ai_gpus(choice.engine)}:
             raise ValidationError(f"GPU {wanted.gpu_index} of the benchmark is not in this server.")
         vendor = self.desktops.gpu_vendor().value
         if choice.engine == "llamacpp" and choice.backend not in autotune_mod.LLAMACPP_BACKENDS.get(
@@ -1947,98 +1961,10 @@ class Service:
                 f"The benchmark used {autotune_mod.BACKEND_LABELS.get(choice.backend, 'llama.cpp')}"
                 ", which does not work with the GPU of this server."
             )
-        if self.ai.state().status in ("starting", "running", "failed"):
-            self.ai.stop()
-        self.save_ai_choice(actor, wanted.repo, choice)
-        self.start_ai_session(
-            actor, wanted.repo, wanted.gpu_index, wanted.context, wanted.gpu_share, choice
-        )
-
-    def run_benchmark_settings(self, actor: str, bench_id: int) -> int | None:
-        """Start a benchmark's model as it ran for the benchmark: the Run button (#130).
-
-        When its files are no longer on the server, this makes a plan that downloads them first.
-        The admin approves it as any autotune plan.
-
-        Args:
-            actor: Name recorded in the audit log.
-            bench_id: The benchmark.
-
-        Returns:
-            None when the model starts, or the id of the autotune run with the plan.
-
-        Raises:
-            ValidationError: While autotune or a benchmark waits or runs, or when the model can't
-                start or be downloaded.
-        """
-        self._refuse_active_autotune()
-        if self.db.scalar(f"SELECT count(*) FROM benchmarks WHERE status IN {BENCH_ACTIVE!r}"):
-            raise ValidationError(
-                "A benchmark is waiting or running and uses the AI model. Wait for it, or cancel "
-                "it."
-            )
-        wanted = self.benchmark_settings(bench_id)
-        self.db.audit(actor, "ai.benchmark.run", wanted.repo, str(bench_id))
         if wanted.on_server:
-            self.start_benchmark_settings(actor, bench_id)
-            return None
-        choice = wanted.choice
-        if choice.engine in FILE_ENGINES and not choice.model_file:
-            raise ValidationError(
-                f"This benchmark did not keep which GGUF file it used, and {wanted.repo} is no "
-                "longer on the server. Download it on the AI page first."
-            )
-        download, revision = self._download_step(
-            wanted.repo, wanted.revision, choice.engine, choice.model_file
-        )
-        label = autotune_mod.BACKEND_LABELS.get(choice.backend, choice.backend)
-        text = (
-            f"{label}, {wanted.quant}, {wanted.context:,} tokens per session, "
-            f"{choice.users} sessions: as benchmark {bench_id}"
-        )
-        with self.db.transaction():
-            run_id = self.db.scalar(
-                "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, "
-                "created_by, benchmark_id) VALUES (?, ?, 'coding', ?, 'planned', ?, ?) "
-                "RETURNING id",
-                [wanted.repo, revision, choice.users, actor, bench_id],
-            )
-            self.db.execute(
-                "INSERT INTO autotune_steps (run_id, position, kind, text, seconds, bytes, quant, "
-                "model_file) VALUES (?, 0, 'download', ?, ?, ?, ?, ?)",
-                [
-                    run_id,
-                    download["text"],
-                    download["seconds"],
-                    download["bytes"],
-                    wanted.quant,
-                    choice.model_file,
-                ],
-            )
-            self.db.execute(
-                "INSERT INTO autotune_steps (run_id, position, kind, status, text, quant, "
-                "model_file, engine, backend, image, tokens, sessions, benchmark_id, plus_score) "
-                "SELECT ?, 1, 'run', 'done', ?, ?, ?, ?, ?, ?, ?, ?, id, "
-                "CASE WHEN suite = 'humaneval' THEN plus_score END FROM benchmarks WHERE id = ?",
-                [
-                    run_id,
-                    text,
-                    wanted.quant,
-                    choice.model_file,
-                    choice.engine,
-                    choice.backend,
-                    choice.image,
-                    wanted.context,
-                    choice.users,
-                    bench_id,
-                ],
-            )
-            self.db.execute(
-                "INSERT INTO autotune_steps (run_id, position, kind, text, seconds) "
-                "VALUES (?, 2, 'finish', 'Start these settings.', ?)",
-                [run_id, autotune_mod.FINISH_SECONDS],
-            )
-        return run_id
+            self.save_ai_choice(actor, wanted.repo, choice)
+            self.db.audit(actor, "ai.benchmark.load", wanted.repo, str(bench_id))
+        return wanted
 
     def latest_benchmarks(self) -> dict[str, list[dict[str, Any]]]:
         """Return each model's latest finished result per suite (for the headline).

@@ -187,6 +187,26 @@ def test_full_run(service, run):
     assert ("start", "rocm", "m-Q4_K_M.gguf", 131_072) in ops.calls
 
 
+def test_an_old_run_of_a_benchmark_keeps_its_files(service, run):
+    """An upgrade interrupted a run of the old Run button: it ends, and deletes nothing (#130)."""
+    service.db.execute("UPDATE autotune_runs SET benchmark_id = 1 WHERE id = ?", [run])
+    service.db.execute(
+        "UPDATE autotune_steps SET status = 'done' WHERE run_id = ? AND kind = 'run'", [run]
+    )
+    ops = FakeOps()
+    tuner = Autotuner(service.db, ops)
+    tuner.step()  # queue the download
+    ops.downloads[1]["status"] = "done"
+    ops.files.append("m-Q6_K.gguf")
+    tuner.step()
+    tuner.step()  # finish
+    row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run])
+    assert (row["status"], row["best_step"]) == ("done", None)
+    assert "press Load" in row["error"]
+    assert ops.files == ["m-Q4_K_M.gguf", "m-Q6_K.gguf"]
+    assert ops.calls == [("download", "m-Q6_K.gguf")]
+
+
 @pytest.mark.parametrize("basalt_wins", [True, False])
 def test_a_step_with_its_own_repository(service, run, basalt_wins):
     """A Basalt step downloads, runs and starts its own repository; losers go from both."""
@@ -316,51 +336,6 @@ def test_cancel_keeps_the_results_so_far(service, run):
         "done",
     ]
     assert ops.calls[-1] == ("apply", "rocm", "m-Q4_K_M.gguf")
-
-
-def benchmark_run(service) -> int:
-    """An approved plan of the Run button: download a benchmark's quant, then start it (#130)."""
-    run_id = service.db.scalar(
-        "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, created_by, "
-        "benchmark_id) VALUES (?, 'abc', 'coding', 2, 'queued', 'boss', 7) RETURNING id",
-        [REPO],
-    )
-    for position, (kind, state) in enumerate(
-        (("download", "planned"), ("run", "done"), ("finish", "planned"))
-    ):
-        service.db.execute(
-            "INSERT INTO autotune_steps (run_id, position, kind, status, text, model_file, engine, "
-            "backend, tokens, sessions) VALUES (?, ?, ?, ?, 'x', 'm-Q6_K.gguf', 'llamacpp', "
-            "'rocm', 8192, 2)",
-            [run_id, position, kind, state],
-        )
-    return run_id
-
-
-@pytest.mark.parametrize("outcome", ["done", "failed", "cancelled"])
-def test_a_benchmark_starts_only_after_its_download(service, outcome):
-    """There is no choice, so 8,192 tokens and no speed are fine. Without the files, nothing
-    stops the model that runs now, and nothing is deleted."""
-    run_id = benchmark_run(service)
-    ops = FakeOps()
-    tuner = Autotuner(service.db, ops)
-    tuner.step()  # queues the download
-    download_id = steps(service, run_id)[0]["download_id"]
-    if outcome == "cancelled":
-        service.db.execute("UPDATE autotune_runs SET status = 'cancelling'")
-    else:
-        ops.downloads[download_id] = {"status": outcome, "error": ""}
-        tuner.step()
-    tuner.step()
-    row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run_id])
-    applied = [call for call in ops.calls if call[0] in ("apply", "keep")]
-    if outcome == "done":
-        assert applied == [("apply", "rocm", "m-Q6_K.gguf")]
-        assert row["status"] == "done" and row["best_step"] and not row["error"]
-    else:
-        assert not applied and row["best_step"] is None
-        assert row["status"] == ("done" if outcome == "failed" else "cancelled")
-        assert row["error"] == "The model was not downloaded."
 
 
 def test_a_model_that_never_gets_ready(service, run):

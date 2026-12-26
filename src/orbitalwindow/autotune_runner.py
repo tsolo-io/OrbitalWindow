@@ -35,6 +35,10 @@ log = logging.getLogger(__name__)
 
 POLL_SECONDS = 3.0
 START_TIMEOUT_SECONDS = 45 * 60
+OLD_RUN_ENDED = (
+    "Autotune no longer starts the model of a benchmark. The downloaded files are kept: press Load "
+    "on the benchmark."
+)
 ACTIVE_STEP = ("planned", "running")
 
 
@@ -273,12 +277,15 @@ class Autotuner:
     def _finish(self, run: dict[str, Any], step: dict[str, Any]) -> None:
         """Choose the best step, delete the losing quants and start the best option."""
         self._set(step, status="running", started_at="now")
+        if run["benchmark_id"]:
+            # A run of the old Run button (#130) that an upgrade interrupted: it has no test
+            # results, so to choose a best option would delete the files that it downloaded.
+            self._set(step, status="done", finished_at="now")
+            self._end(run, None, OLD_RUN_ENDED)
+            return
         steps = self._db.all(
             "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run["id"]]
         )
-        if run["benchmark_id"]:
-            self._finish_benchmark(run, step, steps)
-            return
         best = autotune.choose_best(steps, autotune.TASK_TYPES[run["task_type"]], run["priority"])
         # The files that the run downloaded, for each repository that it used.
         downloaded: dict[str, list[str]] = {}
@@ -301,34 +308,6 @@ class Autotuner:
         note = f"Deleted: {', '.join(deleted)}." if deleted else ""
         self._set(step, status="done", error=note, finished_at="now")
         self._end(run, best, "" if best else "No option passed the tests.")
-
-    def _finish_benchmark(
-        self, run: dict[str, Any], step: dict[str, Any], steps: list[dict[str, Any]]
-    ) -> None:
-        """Start a benchmark's model again (#130), unless its download failed or was cancelled.
-
-        There is nothing to choose or to delete. Without the model's files, the model that runs
-        now keeps running.
-
-        Args:
-            run: The run, with its ``benchmark_id``.
-            step: The finish step.
-            steps: All steps of the run.
-        """
-        ready = all(s["status"] == "done" for s in steps if s["kind"] == "download")
-        if run["status"] == "cancelling" or not ready:
-            self._set(step, status="cancelled", finished_at="now")
-            self._end(run, None, "" if ready else "The model was not downloaded.")
-            return
-        best = next(s for s in steps if s["kind"] == "run")
-        try:
-            self._ops.apply(run, best)
-        except ValidationError as exc:
-            self._set(step, status="failed", error=str(exc)[:1500], finished_at="now")
-            self._end(run, None, f"The model could not start: {exc}")
-            return
-        self._set(step, status="done", finished_at="now")
-        self._end(run, best, "")
 
     def _cancel(self, run: dict[str, Any]) -> None:
         """Stop the current step and skip the others; the finish step still runs."""

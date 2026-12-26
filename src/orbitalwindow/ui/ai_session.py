@@ -10,6 +10,7 @@ from typing import Any
 from nicegui import run, ui
 
 from ..aisession import FILE_ENGINES, MAX_USERS, MIN_USERS, SessionState
+from ..benchmarks import BenchmarkSettings
 from ..fit import CODING_CONTEXT, GIB, SUGGESTED_CONTEXT
 from ..service import Service
 from ..users import ValidationError
@@ -23,12 +24,15 @@ SHORT_FOR_CODING = (
 )
 
 
-def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
+def session_card(
+    auth: PageAuth, svc: Service, loaded: BenchmarkSettings | None = None
+) -> Callable[[], Awaitable[None]]:
     """Add the AI session card to the current container.
 
     Args:
         auth: Session of the page.
         svc: The application service.
+        loaded: Settings of a benchmark to fill in the form with, one time (its Load button).
 
     Returns:
         A coroutine function that refreshes the card (the page calls it on its timer).
@@ -101,6 +105,8 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
             example = ui.code("", language="python").classes("w-full text-xs")
 
     gpu_total: dict[int, float] = {}
+    # The benchmark's settings that the form still has to take over.
+    to_fill = [loaded] if loaded else []
 
     def show_api(state: SessionState) -> None:
         """Show the API address, key and a Python example.
@@ -138,6 +144,10 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
             estimate_label.set_text("")
             return
         context = None if suggest or not context_in.value else int(context_in.value)
+        wanted = None
+        if suggest and to_fill and to_fill[0].repo == model_in.value:
+            wanted = to_fill.pop()
+            context = wanted.context
         try:
             defaults = await run.io_bound(svc.session_defaults, model_in.value, context)
         except ValidationError as exc:
@@ -146,7 +156,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
         if defaults["max_context"]:
             context_in.max = defaults["max_context"]  # a number: props() would store a string
         context_in.set_value(defaults["context"])
-        share_in.set_value(defaults["gpu_share"])
+        share_in.set_value((wanted and wanted.gpu_share) or defaults["gpu_share"])
         estimate = defaults["estimate"]
         text = (
             f"Needs about {estimate.total / GIB:.1f} GB for a {estimate.context:,}-token context. "
@@ -214,6 +224,7 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                 for model in library
                 if (model.file_for(engine) is not None if uses_file else model.has_safetensors)
             ]
+            fill = to_fill[0] if to_fill and to_fill[0].repo in options else None
             if options != model_in.options:
                 keep = model_in.value if model_in.value in options else None
                 model_in.set_options(options, value=keep)
@@ -226,7 +237,11 @@ def session_card(auth: PageAuth, svc: Service) -> Callable[[], Awaitable[None]]:
                 for gpu in gpus
             }
             chosen = gpu_in.value if gpu_in.value in gpu_options else next(iter(gpu_options), None)
+            if fill is not None and fill.gpu_index in gpu_options:
+                chosen = fill.gpu_index
             gpu_in.set_options(gpu_options, value=chosen)
+            if fill is not None:
+                model_in.set_value(fill.repo)  # its change handler fills in the other values
             show_share()
         show_api(state)
 

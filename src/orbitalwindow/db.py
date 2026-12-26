@@ -266,9 +266,9 @@ MIGRATIONS: list[str] = [
         UNIQUE (run_id, position)
     );
     """,
-    # 5: the full settings of a session and of a benchmark, so a benchmark's model can be started
-    # again as it ran (#130). NULL for older rows; autotune's benchmarks get theirs from its steps.
-    # autotune_runs.benchmark_id: the run only downloads and starts that benchmark's model again.
+    # 5: the full settings of a session and of a benchmark, so the Load button can put
+    # them back (#130). NULL for older rows; autotune's benchmarks get theirs from its steps.
+    # autotune_runs.benchmark_id: only old runs have it. They only started that benchmark's model.
     """
     ALTER TABLE ai_sessions
         ADD COLUMN engine VARCHAR,      -- vllm | llamacpp
