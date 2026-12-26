@@ -188,10 +188,24 @@ class Appearance:
         """
         clean = " ".join(text.split())
         if len(clean) > NAME_MAX or not clean.isprintable():
-            raise ValidationError(f"The text in the menu bar can have 1 to {NAME_MAX} characters.")
+            raise ValidationError(f"The menu text can have at most {NAME_MAX} characters.")
         if clean != self.name():
             self._db.set_setting(NAME_KEY, clean)
             self._db.audit(actor, "settings.brand_name", "", clean or "default")
+
+    @staticmethod
+    def check_size(slot: str, size: int) -> None:
+        """Refuse a file that is too large.
+
+        Args:
+            slot: A key of ``SLOTS``.
+            size: The size of the file in bytes.
+
+        Raises:
+            ValidationError: When the file is too large.
+        """
+        if size > SLOTS[slot].max_bytes:
+            raise ValidationError(f"The file is too large. The limit is {SLOTS[slot].size}.")
 
     def set_file(self, actor: str, slot: str, data: bytes) -> None:
         """Save a picture and remove the one it replaces.
@@ -204,9 +218,8 @@ class Appearance:
         Raises:
             ValidationError: When the file is too large or has the wrong type.
         """
+        self.check_size(slot, len(data))
         rules = SLOTS[slot]
-        if len(data) > rules.max_bytes:
-            raise ValidationError(f"The file is too large. The limit is {rules.size}.")
         kind = file_type(data)
         if kind not in rules.types:
             allowed = ", ".join(rules.types).upper()

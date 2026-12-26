@@ -71,9 +71,11 @@ def _picture(auth: PageAuth, slot: str) -> None:
         Args:
             event: The upload.
         """
-        data = await event.file.read()
         upload.reset()
         try:
+            # The limit of the upload box works only in the browser, so check before the read.
+            appearance.check_size(slot, event.file.size())
+            data = await event.file.read()
             await run.io_bound(appearance.set_file, auth.user.name, slot, data)
         except ValidationError as exc:
             ui.notify(str(exc), type="negative")
