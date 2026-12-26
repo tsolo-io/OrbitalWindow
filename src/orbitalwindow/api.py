@@ -18,6 +18,7 @@ from urllib.parse import quote, urlsplit
 from fastapi import APIRouter, Form, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
+from .appearance import FILE_HEADERS, MEDIA_TYPES
 from .auth import COOKIE_NAME, SessionUser
 from .chat import trusted_headers
 from .service import Service
@@ -390,6 +391,23 @@ def benchmark_file(request: Request, bench_id: int, name: str) -> Response:
         media_type=BENCH_FILES[name],
         filename=f"benchmark-{bench_id}-{name}",
     )
+
+
+@router.get("/branding/{name}", include_in_schema=False)
+def branding_file(request: Request, name: str) -> Response:
+    """Serve a logo or a favicon that an admin uploaded (#132). The login page shows them too.
+
+    Args:
+        request: The request.
+        name: The file name.
+
+    Returns:
+        The file, or 404.
+    """
+    path = svc(request).appearance.path(name)
+    if path is None:
+        return PlainTextResponse("Not found", status_code=404)
+    return FileResponse(path, media_type=MEDIA_TYPES[path.suffix[1:]], headers=FILE_HEADERS)
 
 
 @router.get("/admin/backups/{name}")

@@ -53,6 +53,21 @@ and user names must differ.
 - **Add-ons** are folders in `addons/` (format in `addons/README.md`). After editing one, press
   **Reload add-ons**; images that include it are rebuilt. Invalid add-ons are listed with their error.
 
+## Your own logo and name
+
+**Admin → Settings → Appearance** changes what users see at the top of each page and on the login page:
+
+| Item | Rules |
+|---|---|
+| Text in the menu bar | 1 to 40 characters. The browser tab shows it too. A short text is better on a phone. |
+| Logo | PNG or SVG, not larger than 1 MB. |
+| Logo for the dark mode | Optional, with the same rules. Without it, the dark mode shows the same logo. |
+| Favicon (the picture in the browser tab) | PNG, SVG or ICO, not larger than 256 KB. Use a square picture. |
+
+Each change is saved immediately; users see it when they load the next page. **Use the default** brings
+the Tsolo logo or the name OrbitalWindow back. The bottom of each page always shows OrbitalWindow and
+its version. The files are in `state/branding`, and a system backup contains them.
+
 ## Monitoring
 
 - **System**: each desktop's state and CPU/RAM use, GPUs, disk use per user/group/scratch and the

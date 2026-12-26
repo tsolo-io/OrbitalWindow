@@ -50,6 +50,7 @@ from .aisession import (
     reasoning_parser,
     tool_parser,
 )
+from .appearance import Appearance
 from .auth import LoginRateLimiter, Sessions, generate_password, load_or_create_secret
 from .auth import authenticate as auth_authenticate
 from .autotune_ops import AutotuneOps
@@ -228,6 +229,7 @@ class Service:
         self.downloads = Downloader(client, self.db, self.models, os.getuid(), self.hf_token)
         self.autotune = Autotuner(self.db, AutotuneOps(self, client))
         self.backups = Backups(client, settings, self.db)
+        self.appearance = Appearance(self.db, settings.state_dir)
         self._reconcile_stop = threading.Event()
         self.docker_lost_contact = False  # found by the reconcile loop (#133)
 

@@ -2,14 +2,17 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Admin: settings. Defaults for new users, scratch retention, host name, GPU vendor, AI engine."""
+"""Admin: settings. Defaults for new users, scratch retention, host name, GPU, AI engine, logo."""
 
 from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
+from nicegui.events import UploadEventArguments
 
+from ..appearance import NAME_MAX, SLOTS
+from ..brand.brand_ui import APP_NAME
 from ..users import ValidationError
-from .common import authenticate, frame, guarded, service
+from .common import PageAuth, authenticate, frame, guarded, service
 
 GPU_OPTIONS = {
     "nvidia": "NVIDIA",
@@ -24,6 +27,126 @@ ENGINE_OPTIONS = {
     "basalt": "Basalt (NVIDIA RTX 50 series only)",
 }
 AMD_BACKEND_OPTIONS = {"rocm": "ROCm", "vulkan": "Vulkan"}
+SLOT_HINTS = {
+    "logo-light": "Shown in place of the Tsolo logo at the top of each page.",
+    "logo-dark": "Optional. Without it, the dark mode shows the same logo.",
+    "favicon": "The small picture in the browser tab. Use a square picture.",
+}
+
+
+def _picture(auth: PageAuth, slot: str) -> None:
+    """One picture of the appearance card: what it is now, an upload, and the way back.
+
+    Args:
+        auth: Session of the page.
+        slot: A key of ``SLOTS``.
+    """
+    appearance = service().appearance
+    rules = SLOTS[slot]
+
+    @ui.refreshable
+    def current() -> None:
+        """The present picture and the button that removes it."""
+        url = appearance.url(slot)
+        with ui.row().classes("items-center gap-4"):
+            if not url:
+                ui.label("Now: the default").classes("text-caption text-grey-7")
+                return
+            picture = ui.element("img").style("max-height: 2.5rem; max-width: 12rem")
+            picture.props["src"] = url
+            picture.props["alt"] = rules.label
+            ui.button("Use the default", icon="undo", on_click=guarded(auth, reset)).props(
+                "flat no-caps dense"
+            )
+
+    async def reset() -> None:
+        """Go back to the picture of the brand."""
+        await run.io_bound(appearance.reset_file, auth.user.name, slot)
+        current.refresh()
+        ui.notify(f"{rules.label}: the default is used.", type="positive")
+
+    async def uploaded(event: UploadEventArguments) -> None:
+        """Save an uploaded picture and show it.
+
+        Args:
+            event: The upload.
+        """
+        data = await event.file.read()
+        upload.reset()
+        try:
+            await run.io_bound(appearance.set_file, auth.user.name, slot, data)
+        except ValidationError as exc:
+            ui.notify(str(exc), type="negative")
+            return
+        current.refresh()
+        ui.notify(f"{rules.label} saved.", type="positive")
+
+    limits = f"{', '.join(rules.types).upper()}, not larger than {rules.size}"
+    # The upload box of Quasar is large, so it is hidden and a button opens its file dialog.
+    upload = (
+        ui.upload(
+            max_file_size=rules.max_bytes,
+            auto_upload=True,
+            on_upload=guarded(auth, uploaded),
+            on_rejected=lambda: ui.notify(
+                f"This file cannot be used. Use {limits}.", type="negative"
+            ),
+        )
+        .props(f'accept="{",".join(f".{kind}" for kind in rules.types)}"')
+        .classes("hidden")
+    )
+    ui.label(rules.label).classes("text-subtitle2")
+    with ui.row().classes("items-center gap-4"):
+        # In the browser, not on the server: a browser opens the dialog only for a click.
+        ui.button("Choose a file", icon="upload").props("outline no-caps dense").classes("px-2").on(
+            "click", js_handler=f"() => getHtmlElement({upload.id}).querySelector('input').click()"
+        )
+        current()
+    ui.label(f"{SLOT_HINTS[slot]} {limits}.").classes("text-caption text-grey-7")
+
+
+def _appearance_card(auth: PageAuth) -> None:
+    """The card to replace the header text, the logo and the favicon (#132).
+
+    Each change is saved immediately, so the card has its own buttons.
+
+    Args:
+        auth: Session of the page.
+    """
+    appearance = service().appearance
+    with ui.card().classes("w-full"):
+        ui.label("Appearance").classes("text-h6")
+        ui.label(
+            "Show the name and the logo of your organisation at the top of each page, also on the "
+            "login page. A change is saved immediately. Reload a page to see it. The bottom of "
+            f"each page always shows {APP_NAME} and its version."
+        ).classes("text-caption text-grey-7")
+        with ui.row().classes("w-full items-center"):
+            text = ui.input(
+                "Text in the menu bar", value=appearance.name(), placeholder=APP_NAME
+            ).props(f"maxlength={NAME_MAX} stack-label")
+
+            async def save_name() -> None:
+                """Save the text in the menu bar."""
+                try:
+                    await run.io_bound(appearance.set_name, auth.user.name, text.value or "")
+                except ValidationError as exc:
+                    ui.notify(str(exc), type="negative")
+                    return
+                text.value = appearance.name()
+                ui.notify("Text saved.", type="positive")
+
+            async def reset_name() -> None:
+                """Go back to the name of the app."""
+                text.value = ""
+                await save_name()
+
+            ui.button("Save text", icon="save", on_click=guarded(auth, save_name)).props("no-caps")
+            ui.button("Use the default", icon="undo", on_click=guarded(auth, reset_name)).props(
+                "flat no-caps"
+            )
+        for slot in SLOTS:
+            _picture(auth, slot)
 
 
 @ui.page("/admin/settings")
@@ -123,4 +246,5 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                 ui.notify("Settings saved.", type="positive")
 
             ui.button("Save settings", icon="save", on_click=guarded(auth, save)).props("no-caps")
+            _appearance_card(auth)
         return None

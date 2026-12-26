@@ -97,6 +97,9 @@ nav = [
     { "0052 llama.cpp tokens for each session" = "adr/0052-llama-cpp-context-for-each-user.md" },
     { "0053 AI autotune" = "adr/0053-ai-autotune.md" },
     { "0054 Keep containerd running" = "adr/0054-keep-containerd-running.md" },
+    { "0055 Magnitude engine" = "adr/0055-magnitude-engine.md" },
+    { "0056 Basalt engine" = "adr/0056-basalt-engine.md" },
+    { "0057 Custom logo and name" = "adr/0057-custom-logo-and-name.md" },
   ] },
 ]
 
