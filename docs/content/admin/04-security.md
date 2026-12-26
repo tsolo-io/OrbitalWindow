@@ -46,6 +46,8 @@ remain.
   network only Traefik joins (it trusts the user-name header). Inline views of uploaded files are
   sent with `Content-Security-Policy: script-src 'none'` and downloads as attachments, so a file
   another user drops in a shared folder does not run as you (tested with HTML and SVG).
+- **Logo and favicon:** only admins can upload them. They are served without a login, because the login
+  page shows them, with a `Content-Security-Policy` that stops scripts in an SVG file (ADR 0057).
 - **VS Code (code-server):** owner-only forwardAuth for `/code/<user>/` (admins too are refused);
   code-server itself has no password, so it runs on a network only Traefik joins
   (`ow-cnet-<user>`), like the file manager. It runs as the user's UID with

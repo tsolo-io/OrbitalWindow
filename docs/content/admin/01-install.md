@@ -176,6 +176,8 @@ The first start pulls the images and builds the default desktop (10–20 minutes
 
 1. Change the admin password (**Change my password** on the dashboard).
 2. **Settings**: defaults for new users (CPU, RAM, disk quota), the host name, the GPU vendor.
+   Under **Appearance** you can show the name and the logo of your organisation
+   ([more](02-operations.md#your-own-logo-and-name)).
 3. **Desktops**: wait until the default desktop is *ready*; add others (e.g. `ubuntu-kde`).
 4. **Users**: add users. Each gets a generated password, shown once.
 

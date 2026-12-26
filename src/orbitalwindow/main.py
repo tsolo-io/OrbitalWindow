@@ -119,6 +119,7 @@ def mount_ui(app: FastAPI, settings: Settings) -> None:
         ai_usage,
         autotune,
         benchmarks,
+        common,
         dashboard,
         environment,
         help,
@@ -127,7 +128,7 @@ def mount_ui(app: FastAPI, settings: Settings) -> None:
         terminal,
     )
 
-    apply_brand()
+    apply_brand(identity=lambda: common.service().appearance.identity())
     ui.run_with(
         app,
         title="OrbitalWindow",
