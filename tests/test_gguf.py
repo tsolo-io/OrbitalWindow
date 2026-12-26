@@ -232,17 +232,20 @@ def test_without_a_window_every_layer_is_full():
     assert (shape.layers, shape.swa_bytes, shape.swa_tokens) == (36, 0, 0)
 
 
-def file_with_tensors(tensors: dict[str, int], alignment: int | None = None) -> bytes:
+def file_with_tensors(
+    tensors: dict[str, int], alignment: int | None = None, extra: dict | None = None
+) -> bytes:
     """Build a whole GGUF file with tensors of the given sizes (zeros, in the order given).
 
     Args:
         tensors: Bytes by tensor name.
         alignment: ``general.alignment``, or None for the default (32).
+        extra: More metadata.
 
     Returns:
         The bytes.
     """
-    metadata = {"general.alignment": alignment} if alignment else {}
+    metadata = ({"general.alignment": alignment} if alignment else {}) | (extra or {})
     align = alignment or gguf.DEFAULT_ALIGNMENT
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata))
     for key, value in metadata.items():
@@ -282,6 +285,8 @@ def test_layout_of_qwen4_q4_k_m():
         "per_layer_token_embd.weight": 11520258048,
     }
     assert gguf.layout(sizes) == gguf.Layout(3 * 220200960, 11520258048)
+    # The MTP layer of the same file (#141).
+    assert gguf.layout(sizes | {"blk.40.nextn.eh_proj.weight": 4096}).mtp
 
 
 def test_layout_of_local_split_files(tmp_path):

@@ -4,6 +4,8 @@
 
 """Autotune's operations on the service: sessions with an option, guards, quants (#122)."""
 
+from dataclasses import replace
+
 import pytest
 from test_ai_session import gguf_on_disk, model_on_disk  # noqa: F401 - fixtures
 
@@ -43,6 +45,8 @@ def step(backend: str = "vulkan", model_file: str = "Qwen3-8B-Q8_0.gguf") -> dic
         "model_file": model_file,
         "tokens": 16384,
         "sessions": 2,
+        "host_bytes": 0,
+        "mtp": False,
     }
 
 
@@ -267,3 +271,42 @@ def test_run_summary_says_where_a_run_is(service, two_quants):
     )
     service.db.execute("UPDATE autotune_runs SET status = 'running' WHERE id = ?", [run_id])
     assert run_summary_text(service.get_autotune(run_id)).startswith("To do: ")
+
+
+def add_mtp_layers(path):
+    """Replace a GGUF file with one that also has the tensors of an MTP layer."""
+    from test_gguf import QWEN3_8B, file_with_tensors
+
+    tensors = {"blk.0.attn_k.weight": 640, "blk.36.nextn.eh_proj.weight": 64}
+    path.write_bytes(file_with_tensors(tensors, extra=QWEN3_8B))
+
+
+def test_mtp_needs_the_layers_and_the_memory(service, two_quants, monkeypatch):
+    """An option can draft only with MTP layers in its file and room on the GPU (#141)."""
+    ops = AutotuneOps(service, service.ai._client)
+    run = run_row(service)
+    assert "no MTP layers" in ops.mtp_problem(run, step())
+    add_mtp_layers(two_quants / "Qwen3-8B-Q8_0.gguf")
+    assert ops.mtp_problem(run, step()) == ""
+    gpu = service.gpus.stats()[0]
+    needed = service._estimate(
+        service._local_model(run["repo"]),
+        16384,
+        SessionChoice("llamacpp", "vulkan", "Qwen3-8B-Q8_0.gguf", 2),
+    ).total
+    small = replace(gpu, mem_total=int((needed + 1024**3) / 0.95))  # 1 GiB of room, not 2
+    monkeypatch.setattr(service.gpus, "stats", lambda: [small])
+    assert "too little GPU memory" in ops.mtp_problem(run, step())
+    assert ops.mtp_problem(run, step() | {"host_bytes": 1}) == ""  # experts can make the room
+
+
+def test_apply_with_drafting_saves_it(service, two_quants, monkeypatch):
+    """The winner's drafting becomes the setting, and its session starts with it."""
+    monkeypatch.setattr(service.gpus, "amd_render_node", lambda index: "/dev/dri/renderD128")
+    add_mtp_layers(two_quants / "Qwen3-8B-Q8_0.gguf")
+    ops = AutotuneOps(service, service.ai._client)
+    ops.apply(run_row(service), step() | {"mtp": True})
+    assert service.ai_mtp()
+    command = service.ai._client.runs[-1][1]["command"]
+    assert command[command.index("--spec-type") + 1] == "draft-mtp"
+    assert service.db.scalar("SELECT mtp FROM ai_sessions ORDER BY id DESC LIMIT 1") is True

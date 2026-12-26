@@ -114,6 +114,7 @@ class SessionRequest:
     revision: str = ""  # the model's commit, kept with the session
     one_slot: bool = False  # Basalt: the model runs one request at a time
     model_files: tuple[str, ...] = ()  # Magnitude, Basalt: every part of the file
+    mtp: bool = False  # llama.cpp: draft with the model's MTP layers (#141)
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -406,6 +407,7 @@ def llamacpp_spec(
                 if request.moe_cache_mib
                 else []
             ),
+            *(["--spec-type", "draft-mtp"] if request.mtp else []),
         ],
         "name": CONTAINER,
         "hostname": CONTAINER,
@@ -590,6 +592,7 @@ class SessionChoice:
     model_file: str  # the GGUF file; "" for vLLM
     users: int  # sessions at the same time
     image: str = ""  # the engine image; "" for the one from the settings
+    mtp: bool = False  # llama.cpp: draft with the model's MTP layers
 
 
 @dataclass(frozen=True)
@@ -610,6 +613,7 @@ class SessionState:
     model_file: str | None = None
     image: str | None = None
     revision: str | None = None
+    mtp: bool | None = None
 
 
 def clean_log(text: str, lines: int = 20) -> str:
@@ -713,6 +717,7 @@ class AiSessions:
             engine=row.get("engine"),
             backend=row.get("backend"),
             model_file=row.get("model_file"),
+            mtp=row.get("mtp"),
             image=row.get("image"),
             revision=row.get("revision"),
         )
@@ -783,8 +788,8 @@ class AiSessions:
                 container.remove(force=True)  # a failed or stopped one
             session_id = self._db.scalar(
                 "INSERT INTO ai_sessions (repo, gpu_index, context, sessions, gpu_share, public, "
-                "engine, backend, model_file, image, revision, status, started_by) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started', ?) RETURNING id",
+                "engine, backend, model_file, image, revision, mtp, status, started_by) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started', ?) RETURNING id",
                 [
                     request.repo,
                     request.gpu_index,
@@ -799,6 +804,7 @@ class AiSessions:
                     request.model_file,
                     session_image(request, self._settings),
                     request.revision,
+                    request.mtp,
                     actor,
                 ],
             )

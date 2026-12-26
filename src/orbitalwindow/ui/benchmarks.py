@@ -97,10 +97,12 @@ def settings_text(row: dict[str, Any]) -> str:
     share = f" · {row['gpu_share']:.0%}" if row["gpu_share"] else ""
     if row.get("engine"):  # not known for older benchmarks (#130)
         quant = quant_of(row["model_file"]) if row["engine"] in FILE_ENGINES else "safetensors"
+        mtp = " · drafting (MTP)" if row.get("mtp") else ""
         run_text = f" · autotune run {row['autotune_run']}" if row.get("autotune_run") else ""
         return (
             f"{BACKEND_LABELS.get(row['backend'], row['backend'])} · {quant} · "
-            f"{row['context']:,} tokens per session · {row['sessions']} sessions{share}{run_text}"
+            f"{row['context']:,} tokens per session · {row['sessions']} sessions{mtp}{share}"
+            f"{run_text}"
         )
     return f"GPU {row['gpu_index']} · {row['context']:,} tokens{share}"
 
@@ -119,7 +121,7 @@ def load_text(wanted: BenchmarkSettings) -> list[str]:
     lines = [
         f"{BACKEND_LABELS.get(choice.backend, choice.backend)}, {wanted.quant}, GPU "
         f"{wanted.gpu_index}, {wanted.context:,} tokens per session, {choice.users} sessions"
-        f"{share}."
+        f"{', drafting (MTP)' if choice.mtp else ''}{share}."
     ]
     if wanted.missing:
         lines.append(

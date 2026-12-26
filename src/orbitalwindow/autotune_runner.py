@@ -11,6 +11,8 @@ is active at a time; its steps go in order:
 - **run**: start the AI session with the option's settings, wait until the model is ready, run
   the tests (``bench/load.py``: first word, load, speed), then HumanEval+ as a normal benchmark.
   A step whose load test fails is ``rejected``: it cannot win, and HumanEval+ is not run.
+- **mtp**: when the best option so far is llama.cpp with a model that has MTP layers, become a
+  run step with its settings and drafting (#141). Otherwise it is skipped, and says why.
 - **finish**: choose the best step (``autotune.choose_best``), delete the GGUF quants that did not
   win, and start the best option with its settings, which become the AI settings.
 
@@ -87,6 +89,9 @@ class Ops(Protocol):
 
     def stop_tests(self) -> None:
         """Stop the tests if they run."""
+
+    def mtp_problem(self, run: dict[str, Any], step: dict[str, Any]) -> str:
+        """Say why a run step's option can't run with drafting (MTP); empty when it can."""
 
     def queue_humaneval(self, repo: str) -> int:
         """Queue HumanEval+ on the running session; return the benchmark id."""
@@ -189,6 +194,8 @@ class Autotuner:
             self._download(run, step)
         elif step["kind"] == "run":
             self._run_step(run, step)
+        elif step["kind"] == "mtp":
+            self._choose_mtp(run, step)
         else:
             self._finish(run, step)
 
@@ -273,6 +280,38 @@ class Autotuner:
             self._set(step, status="done", plus_score=bench["plus_score"], finished_at="now")
         elif status in ("failed", "cancelled"):
             self._fail(step, f"HumanEval+ {status}: {(bench or {}).get('error', '')}"[:1500])
+
+    def _choose_mtp(self, run: dict[str, Any], step: dict[str, Any]) -> None:
+        """Give the step the settings of the best option so far, with drafting; or skip it."""
+        steps = self._db.all(
+            "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run["id"]]
+        )
+        best = autotune.choose_best(steps, autotune.TASK_TYPES[run["task_type"]], run["priority"])
+        if best is None:
+            problem = "No option passed the tests."
+        elif best["engine"] != "llamacpp":
+            problem = "The best option is not llama.cpp."
+        else:
+            try:
+                problem = self._ops.mtp_problem(_with_model(run, best), best)
+            except ValidationError as exc:
+                problem = str(exc)
+        if best is None or problem:
+            self._set(step, status="cancelled", error=problem[:1500], finished_at="now")
+            return
+        settings = (
+            "quant",
+            "model_file",
+            "engine",
+            "backend",
+            "image",
+            "tokens",
+            "sessions",
+            "host_bytes",
+            "repo",
+            "revision",
+        )
+        self._set(step, kind="run", mtp=True, **{name: best[name] for name in settings})
 
     def _finish(self, run: dict[str, Any], step: dict[str, Any]) -> None:
         """Choose the best step, delete the losing quants and start the best option."""

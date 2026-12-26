@@ -11,7 +11,7 @@ from nicegui import run, ui
 
 from ..aisession import FILE_ENGINES, MAX_USERS, MIN_USERS, SessionState
 from ..benchmarks import BenchmarkSettings
-from ..fit import CODING_CONTEXT, GIB, SUGGESTED_CONTEXT
+from ..fit import CODING_CONTEXT, GIB, LLAMACPP_MTP_BYTES, SUGGESTED_CONTEXT
 from ..service import Service
 from ..users import ValidationError
 from .common import PageAuth, guarded, local_time
@@ -77,6 +77,15 @@ def session_card(
                 "model at the same time. With llama.cpp, each session has its own tokens: the "
                 "GPU memory for the tokens is multiplied by the sessions."
             ).classes("text-caption text-grey-7")
+            with ui.column().classes("gap-0") as mtp_box:
+                mtp_in = ui.switch("Drafting (MTP)", value=svc.ai_mtp())
+                ui.label(
+                    "The model guesses some tokens before it calculates them. The answers can come "
+                    "faster, or slower: it depends on the server and on the number of sessions. It "
+                    f"needs about {LLAMACPP_MTP_BYTES / GIB:.0f} GB more GPU memory. Autotune "
+                    "tests it for the best option."
+                ).classes("text-caption text-grey-7")
+            mtp_box.set_visibility(False)
             with ui.row().classes("items-center gap-2 w-full") as share_row:
                 ui.label("GPU memory for the model:")
                 share_in = ui.slider(min=0.1, max=0.95, step=0.05, value=0.9).classes("w-64")
@@ -142,6 +151,7 @@ def session_card(
         """
         if not model_in.value:
             estimate_label.set_text("")
+            mtp_box.set_visibility(False)
             return
         context = None if suggest or not context_in.value else int(context_in.value)
         wanted = None
@@ -158,6 +168,7 @@ def session_card(
         context_in.set_value(defaults["context"])
         share_in.set_value((wanted and wanted.gpu_share) or defaults["gpu_share"])
         estimate = defaults["estimate"]
+        mtp_box.set_visibility(defaults["can_draft"])
         text = (
             f"Needs about {estimate.total / GIB:.1f} GB for a {estimate.context:,}-token context. "
             f"{defaults['verdict'].text}"
@@ -183,6 +194,7 @@ def session_card(
         if state.status in ("starting", "running"):
             started = local_time(state.started_at)
             share = f"{state.gpu_share:.0%} of the GPU · " if state.gpu_share else ""
+            share += "drafting (MTP) · " if state.mtp else ""
             status.set_text(
                 f"{state.repo} on GPU {state.gpu_index} · {state.context:,} tokens · "
                 f"{share}started by {state.started_by} {started}"
@@ -272,6 +284,15 @@ def session_card(
         users_in.set_value(users)
         await update_estimate()
 
+    async def on_mtp(event) -> None:
+        """Save the "drafting" setting and update the estimate.
+
+        Args:
+            event: The switch's value-change event.
+        """
+        await run.io_bound(svc.set_ai_mtp, actor, bool(event.value))
+        await update_estimate()
+
     async def on_start() -> None:
         """Start the session, asking first when the estimate says it may not fit."""
         if not model_in.value:
@@ -334,6 +355,7 @@ def session_card(
     model_in.on_value_change(guarded(auth, lambda: update_estimate(suggest=True)))
     context_in.on("blur", guarded(auth, lambda: update_estimate()))
     users_in.on("blur", guarded(auth, on_users))
+    mtp_in.on_value_change(guarded(auth, on_mtp))
     share_in.on_value_change(lambda _: show_share())
     gpu_in.on_value_change(lambda _: show_share())
     start_btn.on_click(guarded(auth, on_start))

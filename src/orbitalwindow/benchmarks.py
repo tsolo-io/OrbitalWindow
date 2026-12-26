@@ -319,6 +319,7 @@ class Benchmarker:
                 image=state.image,
                 revision=state.revision,
                 sessions=state.sessions,
+                mtp=state.mtp,
             )
             try:
                 self._launch_generate(row, state.engine)

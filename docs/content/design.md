@@ -240,7 +240,8 @@ env: {}                     # extra container environment
   the sessions at the same time and a model; `autotune.make_plan` chooses the engine/backend and
   quant options from the server's facts and lists download, run and finish steps with rough
   estimates. An approved plan runs in `autotune_runner.Autotuner` (tests in `bench/load.py`,
-  HumanEval+ as a benchmark); the finish step deletes the losing quants and starts the best.
+  HumanEval+ as a benchmark). For a GGUF file with MTP layers, the best option runs again with
+  drafting (#141); the finish step deletes the losing quants and starts the best.
 - **Chat (#18, ADR 0028):** Open WebUI `ow-openwebui` on port 8443 (Traefik entrypoint `ai`)
   while the session runs. It signs users in from the forwardAuth headers `X-OW-Email`/`Name`/`Role`
   and offers per-user API keys (`Bearer sk-…` skips forwardAuth). Its data is in `state/openwebui`.

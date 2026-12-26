@@ -76,6 +76,18 @@ for a task type and keeps the results, so that an admin can go back to tested se
 - **No list of tested recipes (#99, added 2026-12-25):** OrbitalWindow ships the tools and not the
   results, because models change too fast to keep a list correct. Each server keeps its own results
   in its benchmarks.
+- **Drafting with MTP (#141, added 2026-12-26):** llama.cpp can guess tokens with the MTP layers that
+  some GGUF files have (`--spec-type draft-mtp`). It was faster on some servers and slower on others
+  (#95, #98), so it is a setting (`ai_mtp`), off by default, and not a rule.
+  - The files must have `nextn` tensors. The metadata key is not sufficient: a quant can leave the
+    layers out.
+  - The fit check adds 2 GiB, the largest value that was measured (10 users; the average was 1.3 GiB).
+  - Autotune adds one run: the best option again, with drafting. To test each option with and without
+    it would make the runs of llama.cpp take two times as long. The disadvantage: an option that is
+    the best only with drafting is not found.
+  - Which option that is, is known only during the run. The plan has a step of the kind `mtp`, which
+    becomes a normal run step with the settings of the best option.
+  - vLLM can also use MTP for some models. That is not part of this change.
 
 ## Consequences
 - An admin gets tested settings for their own server without knowing about engines and quants.

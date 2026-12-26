@@ -91,6 +91,8 @@ def fit_details(estimate: Estimate, verdict: Verdict, gpu: Gpu | None) -> None:
         if estimate.contexts > 1:
             parts += f" per session × {estimate.contexts} sessions"
     parts += f" + overhead {gb(estimate.overhead)}"
+    if estimate.mtp:
+        parts += f", of which drafting (MTP) {gb(estimate.mtp)}"
     ui.label(f"GPU memory needed: about {gb(estimate.total)} ({parts})")
     if estimate.experts:
         ui.label(

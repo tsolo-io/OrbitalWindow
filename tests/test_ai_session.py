@@ -608,3 +608,38 @@ def test_host_memory_leaves_out_the_page_cache(service, stats, used):
     client.current = FakeContainer({})
     client.current.stats = lambda **options: stats
     assert sessions.host_memory() == used
+
+
+def test_drafting_is_off_until_it_is_set(service, model_on_disk, gguf_on_disk):
+    """The setting counts more GPU memory and adds the flag, only for a file with MTP layers."""
+    from test_autotune_ops import add_mtp_layers
+
+    from orbitalwindow import fit
+
+    repo = "Qwen/Qwen3-8B-GGUF"
+    service.update_settings("boss", {"ai_engine": "llamacpp"})
+    service.db.set_setting("ai_users", "2")
+    assert not service.session_defaults(repo, 8192)["can_draft"]
+    service.set_ai_mtp("boss", True)
+    assert service.session_defaults(repo, 8192)["estimate"].mtp == 0  # this file can't
+    service.start_ai_session("boss", repo, 0, 8192, 0)
+    assert "--spec-type" not in service.ai._client.runs[-1][1]["command"]
+    service.ai.stop()
+
+    add_mtp_layers(gguf_on_disk / "Qwen3-8B-Q4_K_M.gguf")
+    on = service.session_defaults(repo, 8192)
+    service.set_ai_mtp("boss", False)
+    off = service.session_defaults(repo, 8192)
+    assert on["can_draft"] and off["can_draft"]
+    assert on["estimate"].total - off["estimate"].total == fit.LLAMACPP_MTP_BYTES
+    service.start_ai_session("boss", repo, 0, 8192, 0)
+    assert "--spec-type" not in service.ai._client.runs[-1][1]["command"]
+    service.ai.stop()
+    service.set_ai_mtp("boss", True)
+    service.start_ai_session("boss", repo, 0, 8192, 0)
+    command = service.ai._client.runs[-1][1]["command"]
+    assert command[command.index("--spec-type") + 1] == "draft-mtp"
+    rows = service.db.all("SELECT mtp FROM ai_sessions ORDER BY id")
+    assert [row["mtp"] for row in rows] == [False, False, True]
+    changes = service.db.all("SELECT detail FROM audit WHERE action = 'settings.ai_mtp'")
+    assert [row["detail"] for row in changes] == ["on", "off", "on"]

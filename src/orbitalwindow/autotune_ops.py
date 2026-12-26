@@ -100,7 +100,11 @@ class AutotuneOps:
         if svc.ai.state().status in ("starting", "running", "failed"):
             svc.ai.stop()
         choice = SessionChoice(
-            step["engine"], step["backend"], step["model_file"], step["sessions"]
+            step["engine"],
+            step["backend"],
+            step["model_file"],
+            step["sessions"],
+            mtp=step["mtp"],
         )
         gpu = self._gpu()
         share = 0.0
@@ -109,6 +113,30 @@ class AutotuneOps:
             estimate = svc._estimate(model, step["tokens"], choice)
             share = min(max(round((estimate.total / gpu.mem_total + 0.1) * 20) / 20, 0.3), 0.9)
         svc.start_ai_session(ACTOR, run["repo"], gpu.index, step["tokens"], share, choice)
+
+    def mtp_problem(self, run: dict[str, Any], step: dict[str, Any]) -> str:
+        """Say why an option can't run with drafting (MTP), which needs more GPU memory (#141).
+
+        An option that already keeps experts in system memory can: they make the room.
+
+        Args:
+            run: The run (its model).
+            step: A run step for llama.cpp that passed its tests.
+
+        Returns:
+            The reason; empty when it can.
+        """
+        choice = SessionChoice(
+            step["engine"], step["backend"], step["model_file"], step["sessions"], mtp=True
+        )
+        model = self._svc._local_model(run["repo"])
+        estimate = self._svc._estimate(model, step["tokens"], choice)
+        if not estimate.has_mtp:
+            return "The model file of the best option has no MTP layers."
+        room = self._gpu().mem_total * estimate.share
+        if estimate.total > room and not step["host_bytes"]:
+            return "The best option leaves too little GPU memory for drafting (MTP)."
+        return ""
 
     def session(self) -> SessionState:
         return self._svc.ai.state()
@@ -268,6 +296,12 @@ class AutotuneOps:
         self._svc.save_ai_choice(
             ACTOR,
             run["repo"],
-            SessionChoice(step["engine"], step["backend"], step["model_file"], step["sessions"]),
+            SessionChoice(
+                step["engine"],
+                step["backend"],
+                step["model_file"],
+                step["sessions"],
+                mtp=step["mtp"],
+            ),
         )
         self.start(run, step)

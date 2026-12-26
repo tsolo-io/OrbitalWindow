@@ -29,11 +29,14 @@ OVERHEAD_SHARE = 0.05  # of the weights: activations grow with the model
 # llama.cpp needs only its compute buffers (measured on an A770: weights + KV cache are within a
 # few hundred MB of the GPU memory used, for gpt-oss-20b and Qwen3.5-9B).
 LLAMACPP_OVERHEAD_BYTES = 0.5e9
+GIB = 1024**3  # GPU memory is shown in binary units, as nvidia-smi and the admin page do
+# More GPU memory when llama.cpp drafts with the MTP layers. Measured with Qwen4-35B-A3B on an
+# R9700: 1.3 GiB on average, 2.0 GiB with 10 users (#98). The larger one, to be safe.
+LLAMACPP_MTP_BYTES = 2 * GIB
 # Requests served at the same time when none are given (the "sessions at the same time" setting);
 # with vLLM, each keeps its own sliding window.
 VLLM_SEQS = 4
 DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
-GIB = 1024**3  # GPU memory is shown in binary units, as nvidia-smi and the admin page do
 # GPU cache for the experts of a MoE model that stay in host memory (llama.cpp --moe-cache-mib).
 # The AI session turns it on when experts go to host memory. --fit keeps the GPU full, so the
 # cache pushes as many more bytes of experts into host memory (measured on amdai, #97).
@@ -141,6 +144,8 @@ class Estimate:
     lazy: float = 0.0  # not in ``weights``: tensors that llama.cpp reads from disk when needed
     # Contexts that the full-attention layers keep: llama.cpp keeps one for each user (#120).
     contexts: int = 1
+    has_mtp: bool = False  # llama.cpp can draft with this file's MTP layers
+    mtp: float = 0.0  # part of ``overhead``: the memory for drafting, when it is on
 
     @property
     def total(self) -> float:
@@ -218,6 +223,8 @@ def estimate(
     lazy: float = 0.0,
     seqs: int = VLLM_SEQS,
     contexts: int = 1,
+    has_mtp: bool = False,
+    mtp: bool = False,
 ) -> Estimate:
     """Estimate the GPU memory for serving a model.
 
@@ -233,6 +240,8 @@ def estimate(
         contexts: llama.cpp: the sessions at the same time. Each keeps its own cache of the full
             context, so one user's long prompt never takes the room of another (#120). vLLM
             shares one cache and makes requests wait when it is full: 1.
+        has_mtp: llama.cpp: the file has MTP layers.
+        mtp: llama.cpp: draft with them; ignored without the layers.
 
     Returns:
         The estimate.
@@ -244,9 +253,19 @@ def estimate(
     if engine == "llamacpp":
         if shape is not None:
             kv_cache += shape.kv_per_token * context * (contexts - 1)
-        overhead, share = LLAMACPP_OVERHEAD_BYTES, LLAMACPP_SHARE
+        drafting = LLAMACPP_MTP_BYTES if mtp and has_mtp else 0.0
         return Estimate(
-            weights - lazy, kv_cache, overhead, context, shape, share, experts, lazy, contexts
+            weights - lazy,
+            kv_cache,
+            LLAMACPP_OVERHEAD_BYTES + drafting,
+            context,
+            shape,
+            LLAMACPP_SHARE,
+            experts,
+            lazy,
+            contexts,
+            has_mtp,
+            drafting,
         )
     overhead, share = OVERHEAD_BYTES + OVERHEAD_SHARE * weights, GPU_SHARE
     return Estimate(weights, kv_cache, overhead, context, shape, share)

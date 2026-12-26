@@ -1037,6 +1037,8 @@ class Service:
                 experts=layout.experts if layout else 0,
                 lazy=layout.lazy if layout else 0,
                 contexts=self.ai_users(),
+                has_mtp=bool(layout) and layout.mtp,
+                mtp=self.ai_mtp(),
             )
         else:
             weights = sum(size for path, size in info.files if path.endswith(".safetensors"))
@@ -1077,10 +1079,11 @@ class Service:
         """
         if choice is not None:
             found = model.gguf_named(choice.model_file) if choice.engine in FILE_ENGINES else None
-            users = choice.users
+            users, mtp = choice.users, choice.mtp
         else:
             found = self._model_file(model)
-            users = self.ai_users()
+            users, mtp = self.ai_users(), self.ai_mtp()
+            mtp = mtp and self.ai_engine() == "llamacpp"
         if found is not None and found.name.endswith(basalt.SUFFIX):
             pack = basalt.read_file(str(model.path / found.name), users)
             return _basalt_estimate(found.bytes, pack, context, users)
@@ -1096,6 +1099,8 @@ class Service:
                 layout.experts if layout else 0,
                 layout.lazy if layout else 0,
                 contexts=users,
+                has_mtp=bool(layout) and layout.mtp,
+                mtp=mtp,
             )
         return fit_mod.estimate(model.weights, model.config(), context, seqs=users)
 
@@ -1152,6 +1157,27 @@ class Service:
             self.db.set_setting("ai_users", str(number))
             self.db.audit(actor, "settings.ai_users", "", str(number))
         return number
+
+    def ai_mtp(self) -> bool:
+        """Tell whether llama.cpp drafts with the MTP layers of a model that has them (#141).
+
+        Returns:
+            The "Drafting (MTP)" setting; off when it is not set.
+        """
+        return self.db.get_setting("ai_mtp") == "1"
+
+    def set_ai_mtp(self, actor: str, on: bool) -> None:
+        """Save whether llama.cpp drafts with the MTP layers.
+
+        It applies when the session is next started, and to the fit estimates.
+
+        Args:
+            actor: Name recorded in the audit log.
+            on: The setting.
+        """
+        if on != self.ai_mtp():
+            self.db.set_setting("ai_mtp", "1" if on else "")
+            self.db.audit(actor, "settings.ai_mtp", "", "on" if on else "off")
 
     def amd_backend(self) -> str:
         """Return the llama.cpp backend for AMD GPUs (#98).
@@ -1280,8 +1306,8 @@ class Service:
 
         Returns:
             ``context`` (capped at the model's maximum), ``max_context``, ``gpu_share``, the
-            ``estimate``, the ``verdict`` and ``short_for_coding`` (the context is shorter than
-            coding tools need).
+            ``estimate``, the ``verdict``, ``short_for_coding`` (the context is shorter than
+            coding tools need) and ``can_draft`` (llama.cpp can draft with its MTP layers).
 
         Raises:
             ValidationError: If the model is not downloaded.
@@ -1304,6 +1330,7 @@ class Service:
             "estimate": estimate,
             "verdict": fit_mod.check(estimate, gpu, self.host_free()),
             "short_for_coding": estimate.context < fit_mod.CODING_CONTEXT,
+            "can_draft": estimate.has_mtp and self.ai_engine() == "llamacpp",
         }
 
     def _local_model(self, repo: str) -> LocalModel:
@@ -1473,7 +1500,8 @@ class Service:
         index = _int_in(gpu_index, 0, max(g.index for g in gpus), "GPU")
         if index not in {g.index for g in gpus}:
             raise ValidationError("Unknown GPU.")
-        shape = self._estimate(model, choice=choice).shape
+        planned = self._estimate(model, choice=choice)
+        shape = planned.shape
         top = shape.max_context if shape and shape.max_context else 1_048_576
         tokens = _int_in(context, MIN_CONTEXT, top, "Context length")
         if engine == "magnitude":
@@ -1540,6 +1568,7 @@ class Service:
             model.revision_of(found.name if found and engine in FILE_ENGINES else "config.json"),
             one_slot,
             found.files if found and engine in ("magnitude", "basalt") else (),
+            engine == "llamacpp" and planned.mtp > 0,
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -1548,7 +1577,8 @@ class Service:
             actor,
             "ai.session.start",
             model.repo,
-            f"engine={engine} gpu={index} context={tokens} share={share} users={request.users}",
+            f"engine={engine} gpu={index} context={tokens} share={share} users={request.users}"
+            + (" mtp" if request.mtp else ""),
         )
         return session_id
 
@@ -1894,6 +1924,7 @@ class Service:
                 model_file or "",
                 row["sessions"] or self.ai_users(),
                 row["image"] or "",
+                bool(row["mtp"]),  # not kept for older benchmarks: it was off
             ),
             missing=tuple(missing),
             on_server=on_server,
@@ -1920,6 +1951,8 @@ class Service:
         self.update_settings(actor, values)
         self.db.set_setting("ai_users", str(choice.users))
         self.db.audit(actor, "ai.users", detail=str(choice.users))
+        if choice.engine == "llamacpp":
+            self.set_ai_mtp(actor, choice.mtp)
 
     def load_benchmark_settings(self, actor: str, bench_id: int) -> BenchmarkSettings:
         """Make a benchmark's settings the AI settings: the Load button (#130).
@@ -2151,6 +2184,7 @@ class Service:
                 experts=layout.experts if layout else 0,
                 lazy=layout.lazy if layout else 0,
                 contexts=sessions,
+                has_mtp=bool(layout) and layout.mtp,
             )
 
         return estimate
@@ -2361,8 +2395,12 @@ class Service:
         steps = self.db.all(
             "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run_id]
         )
-        runs = sum(1 for step in steps if step["kind"] == "run")
-        to_run = sum(1 for step in steps if step["kind"] == "run" and step["status"] == "planned")
+        runs = sum(1 for step in steps if step["kind"] in autotune_mod.RUN_KINDS)
+        to_run = sum(
+            1
+            for step in steps
+            if step["kind"] in autotune_mod.RUN_KINDS and step["status"] == "planned"
+        )
         download = sum(step["bytes"] for step in steps if step["kind"] == "download")
         seconds = sum(step["seconds"] for step in steps)
         return run | {
@@ -2461,7 +2499,7 @@ class Service:
         copied = (
             "quant, model_file, engine, backend, image, tokens, sessions, host_bytes, errors, "
             "first_word_seconds, session_tokens_per_second, total_tokens_per_second, gpu_bytes, "
-            "host_used_bytes, benchmark_id, plus_score"
+            "host_used_bytes, benchmark_id, plus_score, mtp"
         )
         with self.db.transaction():
             run_id = self.db.scalar(

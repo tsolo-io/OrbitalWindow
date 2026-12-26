@@ -60,6 +60,7 @@ BACKEND_LABELS = {
     "basalt": "Basalt",
     "": "vLLM",
 }
+RUN_KINDS = ("run", "mtp")  # the steps that test an option
 SAFETENSORS = "safetensors"  # the "quant" of an option that runs the safetensors weights
 TOKEN_STEP = 8192  # try this many tokens per session less when the system memory is too small
 MIN_BITS = 4  # quants below this lose too much quality to be worth a test
@@ -198,7 +199,9 @@ class Option:
 
 @dataclass(frozen=True)
 class Step:
-    kind: str  # download | run | finish (delete the losers, start the best)
+    # download | run | mtp (run the best option again with drafting) | finish (delete the losers,
+    # start the best)
+    kind: str
     text: str
     seconds: float = 0.0
     bytes: int = 0  # download: its size
@@ -244,7 +247,7 @@ class Plan:
         Returns:
             The number of run steps.
         """
-        return sum(1 for step in self.steps if step.kind == "run")
+        return sum(1 for step in self.steps if step.kind in RUN_KINDS)
 
     @property
     def summary(self) -> str:
@@ -283,6 +286,7 @@ class _Fit:
     tokens: int
     host_bytes: int
     on_gpu: bool
+    has_mtp: bool = False
 
 
 def _fit(
@@ -318,7 +322,7 @@ def _fit(
         found = f"only {tokens:,} tokens per session fit" if tokens else "it does not fit"
         return f"{found}; {task.label} needs {task.min_tokens:,}"
     if on_gpu:
-        return _Fit(candidate, tokens, 0, True)
+        return _Fit(candidate, tokens, 0, True, planned.has_mtp)
 
     def in_system(tokens: int) -> float:
         """Return the bytes of experts in system memory at a number of tokens per session."""
@@ -328,7 +332,7 @@ def _fit(
         needed = gb_text(in_system(task.min_tokens))
         return f"it needs {needed} of system memory, and the plan uses GPU memory only"
     if facts.host_free is None:
-        return _Fit(candidate, tokens, int(in_system(tokens)), False)
+        return _Fit(candidate, tokens, int(in_system(tokens)), False, planned.has_mtp)
     room = facts.host_free - fit.HOST_MARGIN_BYTES
     while in_system(tokens) > room:
         if tokens == task.min_tokens:
@@ -338,7 +342,7 @@ def _fit(
                 "be used"
             )
         tokens = max(tokens - TOKEN_STEP, task.min_tokens)
-    return _Fit(candidate, tokens, int(in_system(tokens)), False)
+    return _Fit(candidate, tokens, int(in_system(tokens)), False, planned.has_mtp)
 
 
 def choose_quants(fits: list[_Fit], priority: str = "quick") -> list[_Fit]:
@@ -561,6 +565,26 @@ def make_plan(
                     revision=candidate.revision,
                 )
             )
+    drafting = [
+        step.seconds
+        for item in ggufs
+        if item.has_mtp
+        for step in steps
+        if step.option is not None
+        and step.option.engine == "llamacpp"
+        and step.model_file == item.candidate.name
+    ]
+    if drafting:
+        # Which option it is, is known only after the other runs. The time is that of the longest.
+        seconds = max(drafting)
+        steps.append(
+            Step(
+                "mtp",
+                "Run the best option again with drafting (MTP), if it is a llama.cpp option: run "
+                f"{time_text(seconds)}",
+                seconds,
+            )
+        )
     if steps:
         files = [i.candidate for i in chosen if i.candidate.engine != "vllm"]
         # With one quant there is nothing to choose between: it stays, also when it fails.
