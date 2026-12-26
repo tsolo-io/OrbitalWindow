@@ -130,3 +130,15 @@ def test_older_benchmark_uses_the_ai_settings(service, bench_id):
     assert wanted.choice.model_file == "Qwen3-8B-Q4_K_M.gguf" and wanted.context == 16384
     assert "did not keep its engine" in load_text(wanted)[1]
     assert settings_text(service.get_benchmark(bench_id)) == "GPU 0 · 16,384 tokens"
+
+
+def test_load_puts_drafting_back(service, bench_id):
+    """A benchmark keeps whether the model drafted; one from before #141 did not."""
+    service.set_ai_mtp("boss", True)
+    assert "MTP" not in load_text(service.benchmark_settings(bench_id))[0]
+    service.load_benchmark_settings("boss", bench_id)
+    assert not service.ai_mtp()
+    service.db.execute("UPDATE benchmarks SET mtp = TRUE WHERE id = ?", [bench_id])
+    assert "drafting (MTP)" in settings_text(service.get_benchmark(bench_id))
+    assert "drafting (MTP)" in load_text(service.load_benchmark_settings("boss", bench_id))[0]
+    assert service.ai_mtp()

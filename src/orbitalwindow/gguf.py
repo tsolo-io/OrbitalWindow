@@ -44,6 +44,9 @@ DEFAULT_ALIGNMENT = 32  # of the tensor data, unless general.alignment says othe
 # The routed experts of a MoE model: --fit (or --n-cpu-moe) can keep them in host memory. The
 # shared expert (``_shexp``) is used for every token and stays on the GPU.
 EXPERTS_RE = re.compile(r"\.ffn_(?:gate|up|down|gate_up)_exps\.")
+# The layers that guess the next tokens (MTP). llama.cpp can draft with them; the metadata alone
+# does not say if a file has them, because some quants leave them out (#141).
+MTP_RE = re.compile(r"\.nextn\.")
 # llama.cpp's --lazy-mode auto reads tensors larger than this from disk when it needs their rows
 # (the n-gram table of Qwen4), so they use neither GPU nor host memory of their own.
 LAZY_BYTES = 4 << 30
@@ -303,6 +306,7 @@ def read_tensors(data: bytes, more: Callable[[int], bytes] | None, size: int) ->
 class Layout:
     experts: int  # bytes of routed experts, which can stay in host memory
     lazy: int  # bytes that llama.cpp reads from disk when needed
+    mtp: bool = False  # the files have the layers for drafting (MTP)
 
 
 def layout(sizes: dict[str, int]) -> Layout:
@@ -312,13 +316,14 @@ def layout(sizes: dict[str, int]) -> Layout:
         sizes: Bytes by tensor name, of all the files of the model.
 
     Returns:
-        The bytes of the routed experts and of the tensors read from disk.
+        The bytes of the routed experts and of the tensors read from disk, and whether there are
+        MTP layers.
     """
     lazy = sum(size for size in sizes.values() if size > LAZY_BYTES)
     experts = sum(
         size for name, size in sizes.items() if size <= LAZY_BYTES and EXPERTS_RE.search(name)
     )
-    return Layout(experts, lazy)
+    return Layout(experts, lazy, any(MTP_RE.search(name) for name in sizes))
 
 
 def shape_from_metadata(metadata: dict[str, Any], seqs: int = SWA_SEQS) -> Shape | None:

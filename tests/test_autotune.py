@@ -4,6 +4,8 @@
 
 """The autotune plan (#122, ADR 0053)."""
 
+from dataclasses import replace
+
 import pytest
 
 from orbitalwindow import autotune, fit, magnitude
@@ -456,3 +458,19 @@ def test_the_service_adds_the_known_basalt_repository(amd_server, monkeypatch):
     again = amd_server.get_autotune(amd_server.plan_use_settings("boss", row["id"]))
     assert again["repo"] == "jesdga/Gemma-4-Basalt" and again["revision"] == "bbb"
     assert again["steps"][0]["text"].startswith("Download jesdga/Gemma-4-Basalt F8")
+
+
+def test_a_model_with_mtp_layers_gets_one_more_run():
+    """The plan tests the best option again with MTP, before the finish step (#141)."""
+
+    def with_mtp(candidate: Candidate, tokens: int) -> fit.Estimate:
+        return replace(estimate(2)(candidate, tokens), has_mtp=True)
+
+    without = plan()
+    result = autotune.make_plan("coding", 2, "u/M", "abc", candidates(), facts(), with_mtp)
+    assert [s.kind for s in result.steps][-2:] == ["mtp", "finish"]
+    assert "mtp" not in [s.kind for s in without.steps]
+    assert result.runs == without.runs + 1
+    llamacpp = [s.seconds for s in result.steps if s.option and s.option.engine == "llamacpp"]
+    assert result.steps[-2].seconds == max(llamacpp)
+    assert result.seconds == without.seconds + max(llamacpp)

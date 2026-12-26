@@ -27,6 +27,7 @@ class FakeOps:
         self.benchmarks: dict[int, dict[str, Any]] = {}
         self.start_error = ""
         self.files = ["m-Q4_K_M.gguf"]  # GGUF quants in the model folder
+        self.no_mtp = ""  # why the best option can't draft
 
     def queue_download(self, repo, revision, model_file):
         download_id = len(self.downloads) + 1
@@ -67,6 +68,10 @@ class FakeOps:
 
     def stop_tests(self):
         self.calls.append(("stop_tests",))
+
+    def mtp_problem(self, run, step):
+        self.calls.append(("mtp", step["backend"], step["model_file"]))
+        return self.no_mtp
 
     def queue_humaneval(self, repo):
         bench_id = len(self.benchmarks) + 1
@@ -406,3 +411,70 @@ def test_a_quality_run_keeps_the_slow_winner(service, run):
     row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run])
     assert row["best_step"] == ids[0]
     assert steps(service, run)[0]["host_used_bytes"] == 6 * 1024**3
+
+
+def add_mtp_step(service, run_id) -> int:
+    """Put an MTP step before the finish step, as a plan does; return its id."""
+    service.db.execute(
+        "UPDATE autotune_steps SET position = 5 WHERE run_id = ? AND kind = 'finish'", [run_id]
+    )
+    return service.db.scalar(
+        "INSERT INTO autotune_steps (run_id, position, kind, text) VALUES (?, 4, 'mtp', 'm') "
+        "RETURNING id",
+        [run_id],
+    )
+
+
+def run_to_mtp(service, run_id, ops):
+    """Drive the run steps of the plan; Vulkan Q4_K_M is the best of them."""
+    tuner = Autotuner(service.db, ops)
+    ids = [step["id"] for step in steps(service, run_id)]
+    pass_run_step(tuner, ops, ids[0], tps=40.0, plus=0.875)
+    pass_run_step(tuner, ops, ids[1], tps=55.0, plus=0.875)
+    tuner.step()
+    ops.downloads[1]["status"] = "done"
+    tuner.step()
+    pass_run_step(tuner, ops, ids[3], tps=45.0, plus=0.875)
+    return tuner
+
+
+@pytest.mark.parametrize(("tps", "wins"), [(70.0, True), (47.0, False)])
+def test_the_best_option_runs_again_with_drafting(service, run, tps, wins):
+    """Only the best option is tested with MTP; it wins only when it is faster (#141)."""
+    mtp_id = add_mtp_step(service, run)
+    ops = FakeOps()
+    tuner = run_to_mtp(service, run, ops)
+    tuner.step()  # choose the option
+    step = service.db.one("SELECT * FROM autotune_steps WHERE id = ?", [mtp_id])
+    assert (step["kind"], step["mtp"], step["status"]) == ("run", True, "planned")
+    assert (step["backend"], step["model_file"], step["tokens"]) == (
+        "vulkan",
+        "m-Q4_K_M.gguf",
+        131_072,
+    )
+    pass_run_step(tuner, ops, mtp_id, tps=tps, plus=0.875)
+    tuner.step()  # finish
+    row = service.db.one("SELECT * FROM autotune_runs WHERE id = ?", [run])
+    assert row["status"] == "done"
+    assert (row["best_step"] == mtp_id) is wins
+    assert ops.calls[-1] == ("apply", "vulkan", "m-Q4_K_M.gguf")
+
+
+@pytest.mark.parametrize("best", ["other engine", "no room", "none"])
+def test_drafting_is_skipped_with_a_reason(service, run, best):
+    """Without a llama.cpp winner that can draft, the step is skipped and the run finishes."""
+    mtp_id = add_mtp_step(service, run)
+    ops = FakeOps()
+    ops.no_mtp = "no room" if best == "no room" else ""
+    tuner = run_to_mtp(service, run, ops)
+    if best == "other engine":
+        service.db.execute("UPDATE autotune_steps SET engine = 'magnitude' WHERE kind = 'run'")
+    if best == "none":
+        service.db.execute("UPDATE autotune_steps SET status = 'failed' WHERE kind = 'run'")
+    tuner.step()
+    step = service.db.one("SELECT * FROM autotune_steps WHERE id = ?", [mtp_id])
+    assert (step["kind"], step["status"]) == ("mtp", "cancelled")
+    expected = {"other engine": "not llama.cpp", "no room": "no room", "none": "No option passed"}
+    assert expected[best] in step["error"]
+    tuner.step()  # finish
+    assert service.db.scalar("SELECT status FROM autotune_runs WHERE id = ?", [run]) == "done"

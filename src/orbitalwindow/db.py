@@ -306,6 +306,13 @@ MIGRATIONS: list[str] = [
         ADD COLUMN repo VARCHAR NOT NULL DEFAULT '',      -- empty: the model of the run
         ADD COLUMN revision VARCHAR NOT NULL DEFAULT '';
     """,
+    # 8: llama.cpp drafts with the model's MTP layers (#141). NULL for older rows: it was off. A
+    # step of the kind 'mtp' tests the best option again with it, and then becomes a 'run' step.
+    """
+    ALTER TABLE ai_sessions ADD COLUMN mtp BOOLEAN;
+    ALTER TABLE benchmarks ADD COLUMN mtp BOOLEAN;
+    ALTER TABLE autotune_steps ADD COLUMN mtp BOOLEAN NOT NULL DEFAULT FALSE;
+    """,
 ]
 
 

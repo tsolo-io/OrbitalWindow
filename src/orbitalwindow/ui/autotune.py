@@ -73,7 +73,7 @@ def option_text(step: dict[str, Any]) -> str:
     backend = BACKEND_LABELS.get("" if step["engine"] == "vllm" else step["backend"], "")
     return (
         f"{backend}, {step['quant']}, {step['tokens'] or 0:,} tokens per session, "
-        f"{step['sessions']} sessions"
+        f"{step['sessions']} sessions{', drafting (MTP)' if step['mtp'] else ''}"
     )
 
 
