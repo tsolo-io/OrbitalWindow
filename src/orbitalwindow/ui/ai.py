@@ -99,12 +99,12 @@ def fit_details(estimate: Estimate, verdict: Verdict, gpu: Gpu | None) -> None:
     ui.label(f"GPU memory needed: about {gb(estimate.total)} ({parts})")
     if estimate.experts:
         ui.label(
-            f"{gb(estimate.experts)} of the weights are experts, which llama.cpp keeps in host "
+            f"{gb(estimate.experts)} of the weights are experts, which the engine keeps in host "
             "memory when the rest does not fit on the GPU (slower)."
         ).classes("text-caption text-grey-7")
     if estimate.lazy:
         ui.label(
-            f"Not counted: {gb(estimate.lazy)} that llama.cpp reads from disk when needed."
+            f"Not counted: {gb(estimate.lazy)} that the engine reads from disk when needed."
         ).classes("text-caption text-grey-7")
     colors = {"fits": "text-positive", "too-big": "text-negative"}
     color = colors.get(verdict.level, "text-orange-9")
