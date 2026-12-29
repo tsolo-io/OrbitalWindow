@@ -417,6 +417,65 @@ def test_facts_use_this_servers_past_downloads(amd_server):
     assert (facts.vendor, facts.gpu.total, facts.host_free) == ("amd", 32 * GIB, 40 * GIB)
 
 
+def test_radiance_runs_one_file_on_a_new_radeon():
+    """A new Radeon GPU gets one Radiance file; an older one gets the reason."""
+    files = [
+        Candidate(quant, f"m-{quant}.rad", size * GIB, repo="S/m", revision="def")
+        for quant, size in (("iq2r-v4", 8), ("iq4r-v4", 14), ("iq5r-v4", 17))
+    ]
+    everything = candidates() + files
+
+    def make(target: str, priority: str = "quick") -> autotune.Plan:
+        """Plan for a GPU."""
+        server = facts(gpu_target=target)
+        return autotune.make_plan(
+            "coding", 2, "u/M-GGUF", "abc", everything, server, estimate(2), priority
+        )
+
+    for priority, quant in (("quick", "iq4r-v4"), ("quality", "iq5r-v4")):
+        result = make("gfx1201", priority)
+        steps = [s for s in result.steps if s.model_file.endswith(".rad")]
+        assert [(s.kind, s.quant, s.repo) for s in steps] == [
+            ("download", quant, "S/m"),
+            ("run", quant, "S/m"),
+        ]
+        assert (steps[1].option.engine, steps[1].option.backend) == ("radiance", "radiance")
+        assert steps[1].option.label.startswith(f"Radiance, {quant}, ")
+        assert f"Radiance {quant}" in result.steps[-1].text  # deleted when it does not win
+        assert any(line.startswith("Not tested, one Radiance file") for line in result.skipped)
+    older = make("gfx1030")
+    assert not any(s.model_file.endswith(".rad") for s in older.steps)
+    assert any(line.startswith("Radiance iq4r-v4: it needs an AMD") for line in older.skipped)
+
+
+def test_the_service_adds_the_known_radiance_repository(amd_server, monkeypatch):
+    """The plan for a GGUF repository also tests the Radiance file, on a new Radeon GPU only."""
+    from test_ai_models import gguf_info
+
+    from orbitalwindow import radiance
+    from orbitalwindow.models import Space, parse_repo_info
+
+    def inspect(repo, rev, token):
+        """Return the Radiance repository or the GGUF one."""
+        if not repo.startswith("StillDeadcode/"):
+            return gguf_info(repo)
+        siblings = [{"rfilename": "qwen3.8-27b-iq4r-v4.rad", "size": 17 * GIB}]
+        return parse_repo_info({"id": repo, "sha": "rrr", "siblings": siblings})
+
+    monkeypatch.setattr(amd_server.hub, "inspect", inspect)
+    pack = radiance.Pack("qwen35", SHAPE, 17 * GIB, 0, 0)
+    monkeypatch.setattr(amd_server.hub, "pack_facts", lambda *args: pack)
+    monkeypatch.setattr(amd_server.models, "space", lambda: Space(10**12, 0, 100 * GIB))
+    for target, count in (("gfx1030", 0), ("gfx1201", 1)):
+        monkeypatch.setattr(amd_server.gpus, "amd_target", lambda index, target=target: target)
+        run_id = amd_server.plan_autotune("boss", "coding", 2, "unsloth/Qwen3.8-27B-GGUF")
+        steps = amd_server.get_autotune(run_id)["steps"]
+        rows = [s for s in steps if s["kind"] == "run" and s["engine"] == "radiance"]
+        assert len(rows) == count
+    assert (rows[0]["repo"], rows[0]["revision"]) == ("StillDeadcode/qwen3.8-27b-iqr-v4", "rrr")
+    assert rows[0]["image"] == amd_server.settings.radiance_image
+
+
 def test_the_service_adds_the_known_basalt_repository(amd_server, monkeypatch):
     """The plan for a GGUF repository also tests the Basalt file, on a Blackwell GPU only."""
     from test_ai_models import gguf_info

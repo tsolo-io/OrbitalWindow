@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import basalt, fit, magnitude
+from . import basalt, fit, magnitude, radiance
 
 GIB = 1024**3
 
@@ -50,14 +50,15 @@ VLLM_VENDORS = ("nvidia",)
 # Magnitude loads the same GGUF files. It is made for models that are larger than the GPU memory, so
 # it is tested with the largest quant of the plan only: each option takes a long time (#131).
 MAGNITUDE_VENDORS = ("nvidia", "amd")
-# Basalt has its own files, so it needs its own download: one file is tested (#95).
+# Basalt and Radiance have their own files, so each needs a download: one file is tested (#95).
+PACK_NAMES = {"basalt": "Basalt", "radiance": "Radiance"}
 BACKEND_LABELS = {
     "rocm": "llama.cpp ROCm",
     "vulkan": "llama.cpp Vulkan",
     "cuda": "llama.cpp CUDA",
     "intel": "llama.cpp SYCL",
     "magnitude": "Magnitude",
-    "basalt": "Basalt",
+    **PACK_NAMES,
     "": "vLLM",
 }
 RUN_KINDS = ("run", "mtp")  # the steps that test an option
@@ -137,13 +138,13 @@ def time_text(seconds: float) -> str:
 
 @dataclass(frozen=True)
 class Candidate:
-    """A file an engine can load: a GGUF quant, a Basalt file, or the safetensors weights."""
+    """A file an engine can load: a GGUF quant, a Basalt or Radiance file, or safetensors."""
 
     quant: str  # e.g. ``Q4_K_M``, or ``SAFETENSORS``
     name: str  # the file to load (the first part of a split model); "" for safetensors
     bytes: int
     local: bool = False  # already on the server: no download
-    repo: str = ""  # Basalt: the repository, when it is not the plan's
+    repo: str = ""  # packs: the repository, when it is not the plan's
     revision: str = ""
 
     @property
@@ -151,10 +152,12 @@ class Candidate:
         """Return the engine that loads this file.
 
         Returns:
-            ``vllm``, ``basalt`` or ``llamacpp`` (Magnitude can load the same file).
+            ``vllm``, ``basalt``, ``radiance`` or ``llamacpp`` (Magnitude can load the same file).
         """
         if self.name.endswith(basalt.SUFFIX):
             return "basalt"
+        if self.name.endswith(radiance.SUFFIX):
+            return "radiance"
         return "vllm" if self.quant == SAFETENSORS else "llamacpp"
 
 
@@ -168,16 +171,18 @@ class Facts:
     disk_free: float
     download_speed: float = DOWNLOAD_BYTES_PER_SECOND  # bytes/s, from this server's downloads
     humaneval_seconds: float = HUMANEVAL_SECONDS  # from this server's HumanEval+ runs
+    gpu_target: str = ""  # the architecture of an AMD GPU, e.g. ``gfx1201``
 
 
 @dataclass(frozen=True)
 class Option:
     """Settings that a run step tests."""
 
-    engine: str  # vllm | llamacpp | magnitude | basalt
-    backend: str  # llama.cpp: rocm | vulkan | cuda | intel; magnitude | basalt; "" for vLLM
+    engine: str  # vllm | llamacpp | magnitude | basalt | radiance
+    # llama.cpp: rocm | vulkan | cuda | intel; magnitude | basalt | radiance; "" for vLLM
+    backend: str
     quant: str
-    model_file: str  # the GGUF or Basalt file; "" for vLLM
+    model_file: str  # the GGUF file or the pack; "" for vLLM
     model_bytes: int
     tokens: int  # tokens per session
     sessions: int
@@ -376,10 +381,10 @@ def choose_quants(fits: list[_Fit], priority: str = "quick") -> list[_Fit]:
 
 
 def choose_pack(fits: list[_Fit], priority: str = "quick") -> _Fit | None:
-    """Choose the one Basalt file to test.
+    """Choose the one file of Basalt or Radiance to test.
 
     Args:
-        fits: The Basalt files that fit, any order.
+        fits: The engine's files that fit, any order.
         priority: A key of ``PRIORITIES``.
 
     Returns:
@@ -392,6 +397,23 @@ def choose_pack(fits: list[_Fit], priority: str = "quick") -> _Fit | None:
     if priority == "quality":
         return by_size[-1]
     return next((item for item in by_size if item.candidate.local), by_size[0])
+
+
+def pack_refusal(engine: str, facts: Facts) -> str:
+    """Say why the GPU can't run an engine that has its own files.
+
+    Args:
+        engine: A key of ``PACK_NAMES``.
+        facts: The server.
+
+    Returns:
+        The reason; "" when the GPU can run it.
+    """
+    if engine == "basalt":
+        suits = facts.gpu is not None and basalt.BLACKWELL_RE.search(facts.gpu.name)
+        return "" if suits else "it needs an NVIDIA Blackwell GPU"
+    suits = facts.vendor == "amd" and facts.gpu_target in radiance.GPU_TARGETS
+    return "" if suits else "it needs an AMD Radeon GPU of the RX 7000 series or later"
 
 
 def run_seconds(option: Option, facts: Facts, task: TaskType) -> float:
@@ -456,7 +478,7 @@ def make_plan(
     skipped: list[str] = []
     notes: list[str] = []
     gguf_fits: list[_Fit] = []
-    pack_fits: list[_Fit] = []
+    pack_fits: dict[str, list[_Fit]] = {engine: [] for engine in PACK_NAMES}
     vllm_fit: _Fit | None = None
     for candidate in candidates:
         if candidate.engine == "vllm" and facts.vendor not in VLLM_VENDORS:
@@ -467,21 +489,21 @@ def make_plan(
                 continue  # not a choice: too little quality, not worth a line in the plan
             if facts.vendor not in LLAMACPP_BACKENDS:
                 continue
-        if candidate.engine == "basalt":
-            if facts.gpu is None or not basalt.BLACKWELL_RE.search(facts.gpu.name):
-                skipped.append(f"Basalt {candidate.quant}: it needs an NVIDIA Blackwell GPU.")
+        if candidate.engine in PACK_NAMES:
+            refusal = pack_refusal(candidate.engine, facts)
+            if refusal:
+                skipped.append(f"{_file_name(candidate)}: {refusal}.")
                 continue
             bits = basalt.bits(candidate.quant)
             if bits is not None and bits < MIN_BITS:
                 continue
         found = _fit(candidate, task, facts, estimate, memory)
         if isinstance(found, str):
-            name = "Basalt " if candidate.engine == "basalt" else ""
-            skipped.append(f"{name}{candidate.quant}: {found}.")
+            skipped.append(f"{_file_name(candidate)}: {found}.")
         elif candidate.engine == "vllm":
             vllm_fit = found
-        elif candidate.engine == "basalt":
-            pack_fits.append(found)
+        elif candidate.engine in PACK_NAMES:
+            pack_fits[candidate.engine].append(found)
         else:
             gguf_fits.append(found)
     chosen = choose_quants(gguf_fits, priority)
@@ -492,12 +514,14 @@ def make_plan(
         )
     if vllm_fit is not None:
         chosen.append(vllm_fit)
-    pack = choose_pack(pack_fits, priority)
-    if pack is not None:
+    for engine, fits in pack_fits.items():
+        pack = choose_pack(fits, priority)
+        if pack is None:
+            continue
         chosen.append(pack)
-        if len(pack_fits) > 1:
-            names = ", ".join(i.candidate.quant for i in pack_fits if i is not pack)
-            skipped.append(f"Not tested, one Basalt file is tested: {names}.")
+        if len(fits) > 1:
+            names = ", ".join(i.candidate.quant for i in fits if i is not pack)
+            skipped.append(f"Not tested, one {PACK_NAMES[engine]} file is tested: {names}.")
     # Each download stays on the disk until the end of the run.
     while chosen and sum(i.candidate.bytes for i in chosen if not i.candidate.local) > (
         facts.disk_free
@@ -533,8 +557,8 @@ def make_plan(
         backends: tuple[str, ...] = ("",)
         if candidate.engine == "llamacpp":
             backends = LLAMACPP_BACKENDS[facts.vendor]
-        elif candidate.engine == "basalt":
-            backends = ("basalt",)
+        elif candidate.engine in PACK_NAMES:
+            backends = (candidate.engine,)
         tries = [(candidate.engine, backend, item.tokens) for backend in backends]
         if item is largest and facts.vendor in MAGNITUDE_VENDORS:
             # The load test fills each session, so the tokens must be a size that Magnitude has.
@@ -606,7 +630,8 @@ def make_plan(
 
 def _file_name(candidate: Candidate) -> str:
     """Name a file in the text of the finish step, e.g. ``Q4_K_M`` or ``Basalt NVFP4``."""
-    return f"Basalt {candidate.quant}" if candidate.engine == "basalt" else candidate.quant
+    name = PACK_NAMES.get(candidate.engine)
+    return f"{name} {candidate.quant}" if name else candidate.quant
 
 
 QUALITY_MARGIN = 0.01  # HumanEval+ is a share: 1 point

@@ -2095,13 +2095,15 @@ class Service:
         host_free = self.host_free()
         if host_free is not None:
             host_free += self.ai.host_memory() or 0
+        vendor = self.desktops.gpu_vendor().value
         return autotune_mod.Facts(
-            vendor=self.desktops.gpu_vendor().value,
+            vendor=vendor,
             gpu=gpu,
             host_free=host_free,
             disk_free=float(self.models.space().free),
             download_speed=speed,
             humaneval_seconds=float(humaneval) if humaneval else autotune_mod.HUMANEVAL_SECONDS,
+            gpu_target=self.gpus.amd_target(best.index) if best and vendor == "amd" else "",
         )
 
     def _autotune_candidates(self, info: RepoInfo) -> list[autotune_mod.Candidate]:
@@ -2112,7 +2114,7 @@ class Service:
 
         Returns:
             One candidate for each GGUF quant, one for the safetensors weights, and one for each
-            Basalt file, also from the Basalt repository that we know for this model.
+            file of Basalt and Radiance, also from the repositories that we know for this model.
         """
         local = next((m for m in self.models.models() if m.repo == info.repo), None)
         local_names = {model.name for model in local.ggufs} if local else set()
@@ -2138,41 +2140,44 @@ class Service:
         return found + self._autotune_packs(info)
 
     def _autotune_packs(self, info: RepoInfo) -> list[autotune_mod.Candidate]:
-        """List the Basalt files of a model.
+        """List the files of Basalt and Radiance for a model.
 
         Args:
             info: The inspected repository.
 
         Returns:
-            The files of the repository itself, else those of the Basalt repository that we know
-            for the model, when this server's GPU can run them.
+            For each engine: the files of the repository itself, else those of the repository
+            that we know for the model, when this server's GPU can run them.
         """
-        source, prefix = info, ""
-        if not any(models_mod.pack_engine(pack.name) == "basalt" for pack in info.packs):
-            known, gpu = basalt.known_packs(info.repo), self.model_gpu()
-            if known is None or gpu is None or not basalt.BLACKWELL_RE.search(gpu.name):
-                return []
-            repo, prefix = known
-            try:
-                source = self.inspect_model(repo)
-            except ValidationError as exc:
-                log.warning("autotune plans without Basalt: %s", exc)
-                return []
-        local = next((m for m in self.models.models() if m.repo == source.repo), None)
-        names = {pack.name for pack in local.packs} if local else set()
-        other = source.repo != info.repo
-        return [
-            autotune_mod.Candidate(
-                pack.quant or pack.name,
-                pack.name,
-                pack.bytes,
-                local=pack.name in names,
-                repo=source.repo if other else "",
-                revision=source.revision if other else "",
-            )
-            for pack in source.packs
-            if pack.name.startswith(prefix) and models_mod.pack_engine(pack.name) == "basalt"
-        ]
+        found = []
+        for engine, module in models_mod.PACK_MODULES.items():
+            source, prefix = info, ""
+            if not any(models_mod.pack_engine(pack.name) == engine for pack in info.packs):
+                known = module.known_packs(info.repo)
+                if known is None or autotune_mod.pack_refusal(engine, self.autotune_facts()):
+                    continue
+                repo, prefix = known
+                try:
+                    source = self.inspect_model(repo)
+                except ValidationError as exc:
+                    log.warning("autotune plans without %s: %s", ENGINE_NAMES[engine], exc)
+                    continue
+            local = next((m for m in self.models.models() if m.repo == source.repo), None)
+            names = {pack.name for pack in local.packs} if local else set()
+            other = source.repo != info.repo
+            found += [
+                autotune_mod.Candidate(
+                    pack.quant or pack.name,
+                    pack.name,
+                    pack.bytes,
+                    local=pack.name in names,
+                    repo=source.repo if other else "",
+                    revision=source.revision if other else "",
+                )
+                for pack in source.packs
+                if pack.name.startswith(prefix) and models_mod.pack_engine(pack.name) == engine
+            ]
+        return found
 
     def _autotune_estimator(self, info: RepoInfo, sessions: int) -> autotune_mod.Estimator:
         """Return a function that estimates a candidate's GPU memory, as the AI session runs it.
@@ -2199,7 +2204,7 @@ class Service:
                 if "config" not in configs:
                     configs["config"] = self.hub.config(info.repo, info.revision, token)
                 return fit_mod.estimate(candidate.bytes, configs["config"], tokens, seqs=sessions)
-            if candidate.engine == "basalt":
+            if candidate.engine in models_mod.PACK_MODULES:
                 if candidate.name not in packs:
                     packs[candidate.name] = self.hub.pack_facts(
                         candidate.repo or info.repo,
@@ -2517,7 +2522,7 @@ class Service:
         if step is None:
             raise ValidationError("Only an option that passed its tests can be used.")
         old = self.db.one("SELECT * FROM autotune_runs WHERE id = ?", [step["run_id"]])
-        if step["repo"]:  # Basalt's own repository: the new run is for that model
+        if step["repo"]:  # a pack's own repository: the new run is for that model
             old = old | {"repo": step["repo"], "revision": step["revision"]}
         self._refuse_active_autotune()
         local = next((m for m in self.models.models() if m.repo == old["repo"]), None)

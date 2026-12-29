@@ -270,7 +270,7 @@ def test_fit(service, rad_on_disk, radeon, monkeypatch):
     pack = radiance.read_file(str(model.path / FILE))
     monkeypatch.setattr(service.hub, "pack_facts", lambda *args: pack)
     assert service.fit_for_download(info, FILE)[0].experts == 17 * GIB
-    assert service._autotune_candidates(info) == []  # autotune does not test it yet
+    assert [c.engine for c in service._autotune_candidates(info)] == ["radiance"]
 
 
 def test_experts_in_system_memory(service, rad_on_disk, radeon):
@@ -294,3 +294,17 @@ def test_a_folder_with_files_for_two_engines(service, rad_on_disk):
     assert model.file_for("radiance").name == FILE
     assert model.file_for("basalt").name == "a-NVFP4.basalt"
     assert model.file_for("llamacpp") is None and len(model.packs) == 2
+
+
+@pytest.mark.parametrize(
+    ("repo", "found"),
+    [
+        ("unsloth/Qwen4-35B-A3B-GGUF", "StillDeadcode/qwen4-35b-a3b-iqr-v4"),
+        ("Qwen/Qwen3.8-27B", "StillDeadcode/qwen3.8-27b-iqr-v4"),
+        ("someone/Qwen4-35B-A3B-Uncensored-GGUF", None),
+    ],
+)
+def test_known_packs(repo, found):
+    """The same model in another format is found; a changed model is not."""
+    known = radiance.known_packs(repo)
+    assert (known and known[0]) == found

@@ -22,7 +22,7 @@ from typing import Any
 
 from docker.types import Ulimit
 
-from .basalt import Pack
+from .basalt import Pack, model_name
 from .fit import HOST_MARGIN_BYTES, VLLM_SEQS, Shape, shape_from_config
 from .gguf import GgufModel
 
@@ -33,6 +33,16 @@ GPU_TARGETS = frozenset(
     ("gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152")
     + ("gfx1200", "gfx1201")
 )
+# The repositories that autotune knows, as ``basalt.KNOWN``: only of the author of Radiance.
+KNOWN = {
+    "qwen4-35b-a3b": ("StillDeadcode/qwen4-35b-a3b-iqr-v4", ""),
+    "qwen3.6-35b-a3b": ("StillDeadcode/qwen3.6-35b-a3b-iq8r", ""),
+    "qwen3.8-27b": ("StillDeadcode/qwen3.8-27b-iqr-v4", ""),
+    "qwen3.8-flash-next": ("StillDeadcode/qwen3.8-next-flash-fp8-iq4r-moe", ""),
+    "gemma-4-26b-a4b-it": ("StillDeadcode/gemma4-26b-a4b-dflash-fp8", ""),
+    "muse-glimmer-30b": ("StillDeadcode/muse-glimmer-30b-iq8r-dflash", ""),
+    "minicpm5-2b": ("StillDeadcode/minicpm5-2b-iq8r", ""),
+}
 # The number formats and what follows them in the name, e.g. ``iq4r-v4-df2-1215`` or ``fp8``.
 QUANT_RE = re.compile(r"-((?:iq\d|i\d|mxfp\d|fp\d|bf16).*)$", re.IGNORECASE)
 MAGIC = 0x31444152  # "RAD1"
@@ -72,6 +82,18 @@ def packs(files: list[tuple[str, int]]) -> list[GgufModel]:
             quant = match.group(1) if match else ""
             found.append(GgufModel(path, quant, (path,), size, (size,)))
     return sorted(found, key=lambda model: (model.bytes, model.name))
+
+
+def known_packs(repo: str) -> tuple[str, str] | None:
+    """Find the Radiance repository of a model, as ``basalt.known_packs`` does.
+
+    Args:
+        repo: The model id, e.g. ``unsloth/Qwen4-35B-A3B-GGUF``.
+
+    Returns:
+        The repository, and how the names of the model's files start; None when there is none.
+    """
+    return KNOWN.get(model_name(repo))
 
 
 def read_pack(read: Callable[[int, int], bytes], seqs: int = VLLM_SEQS) -> Pack | None:
