@@ -10,10 +10,13 @@ from fastapi import Request
 from fastapi.responses import RedirectResponse
 from nicegui import run, ui
 
+from .. import basalt
 from ..aisession import FILE_ENGINES
 from ..benchmarks import BenchmarkSettings
 from ..fit import CODING_CONTEXT, Estimate, Gpu, Verdict
 from ..gguf import preferred
+from ..models import PACK_MODULES, pack_engine
+from ..service import ENGINE_NAMES
 from ..users import ValidationError
 from .ai_session import session_card
 from .common import authenticate, frame, guarded, local_time, power_saving_text, service
@@ -137,8 +140,10 @@ def model_format(model) -> str:
     found = model.gguf
     if found is not None:
         parts.append(f"GGUF {found.quant or found.name}")
-    if model.pack is not None:
-        parts.append(f"Basalt {model.pack.quant or model.pack.name}")
+    for engine in PACK_MODULES:
+        pack = model.pack(engine)
+        if pack is not None:
+            parts.append(f"{ENGINE_NAMES[engine]} {pack.quant or pack.name}")
     return " + ".join(parts)
 
 
@@ -594,8 +599,8 @@ def ai_page(request: Request, benchmark: int | None = None) -> RedirectResponse 
                     if not (info.has_safetensors or info.gguf or info.packs):
                         ui.label(
                             "This model has no safetensors weights (vLLM), no GGUF file "
-                            "(llama.cpp, Magnitude) and no .basalt file (Basalt), so the AI "
-                            "session can't use it."
+                            "(llama.cpp, Magnitude), no .basalt file (Basalt) and no .rad file "
+                            "(Radiance), so the AI session can't use it."
                         ).classes("text-negative")
                         return
                     options = {}
@@ -611,10 +616,15 @@ def ai_page(request: Request, benchmark: int | None = None) -> RedirectResponse 
                     engine = await run.io_bound(svc.ai_engine)
                     for model in info.packs:
                         label = model.quant or model.name
-                        options[model.name] = f"Basalt {label}, {gb(model.bytes)} (Basalt)"
+                        name = ENGINE_NAMES[pack_engine(model.name)]
+                        options[model.name] = f"{name} {label}, {gb(model.bytes)} ({name})"
                     best = preferred(list(info.gguf))
-                    if info.packs and (engine == "basalt" or best is None):
-                        best = info.packs[0]
+                    packs = [p for p in info.packs if pack_engine(p.name) == engine]
+                    if packs or best is None:
+                        # The smallest of 4 bits or more, else the smallest.
+                        packs = packs or list(info.packs)
+                        good = [p for p in packs if (basalt.bits(p.quant) or 8) >= 4]
+                        best = next(iter(good or packs), None)
                     first = (
                         best.name if best and (engine in FILE_ENGINES or "" not in options) else ""
                     )

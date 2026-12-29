@@ -188,6 +188,21 @@ class AmdGpus:
             return f"/dev/dri/{nodes[0]}" if nodes else None
         return None
 
+    def target(self, index: int) -> str:
+        """Return the name that compilers use for a GPU's architecture.
+
+        Args:
+            index: The GPU's index, as ``stats`` gives it.
+
+        Returns:
+            For example ``gfx1201``, or "" when the KFD topology does not have the GPU.
+        """
+        targets = [props.get("gfx_target_version", 0) for _, props in self._gpu_nodes()]
+        version = targets[index] if 0 <= index < len(targets) else 0
+        # 120001 is 12.0.1; the last two parts are hexadecimal digits in the name.
+        major, minor, step = version // 10000, version // 100 % 100, version % 100
+        return f"gfx{major}{minor:x}{step:x}" if version else ""
+
     def _devices(self) -> list[tuple[str, Path]]:
         """Return the AMD cards, ordered by PCI address.
 
@@ -211,14 +226,22 @@ class AmdGpus:
         Returns:
             HIP device number by PCI address; empty if the topology can't be read.
         """
+        return {pci: index for index, (pci, _) in enumerate(self._gpu_nodes())}
+
+    def _gpu_nodes(self) -> list[tuple[str, dict[str, int]]]:
+        """Read the GPU nodes of the KFD topology, in its order.
+
+        Returns:
+            (PCI address, properties) per GPU; empty if the topology can't be read.
+        """
         try:
             nodes = sorted(
                 (node for node in self._kfd_dir.iterdir() if node.name.isdigit()),
                 key=lambda node: int(node.name),
             )
         except OSError:
-            return {}
-        indexes: dict[str, int] = {}
+            return []
+        found = []
         for node in nodes:
             props = _properties(node / "properties")
             if not props.get("simd_count"):  # a CPU node
@@ -228,8 +251,8 @@ class AmdGpus:
                 f"{props.get('domain', 0):04x}:{location >> 8:02x}:"
                 f"{(location >> 3) & 0x1F:02x}.{location & 0x7}"
             )
-            indexes[pci] = len(indexes)
-        return indexes
+            found.append((pci, props))
+        return found
 
     def _stat(self, device: Path, index: int) -> GpuStat | None:
         """Read one card's numbers.
@@ -473,6 +496,17 @@ class GpuMetrics:
             The device path, or None.
         """
         return self._amd.render_node(index)
+
+    def amd_target(self, index: int) -> str:
+        """Return the architecture of an AMD GPU (see ``AmdGpus.target``).
+
+        Args:
+            index: The GPU's index.
+
+        Returns:
+            For example ``gfx1201``, or "" when it is not known.
+        """
+        return self._amd.target(index)
 
     def stats(self) -> list[GpuStat]:
         """Return utilisation and memory of every GPU, cached for ``CACHE_SECONDS``.

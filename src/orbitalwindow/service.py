@@ -22,7 +22,7 @@ from typing import Any
 import docker
 import psycopg
 
-from . import aisession, basalt, disk, fim, magnitude, usage, userenv
+from . import aisession, basalt, disk, fim, magnitude, radiance, usage, userenv
 from . import autotune as autotune_mod
 from . import fit as fit_mod
 from . import gguf as gguf_mod
@@ -102,12 +102,13 @@ DEFAULT_SETTINGS = {
     "scratch_retention_days": "30",
 }
 GPU_VENDORS = tuple(v.value for v in GpuVendor)
-AI_ENGINES = ("vllm", "llamacpp", "magnitude", "basalt")
+AI_ENGINES = ("vllm", "llamacpp", "magnitude", "basalt", "radiance")
 ENGINE_NAMES = {
     "vllm": "vLLM",
     "llamacpp": "llama.cpp",
     "magnitude": "Magnitude",
     "basalt": "Basalt",
+    "radiance": "Radiance",
 }
 HOST_FREE_SECONDS = 10  # how long the host memory reading of the fit check is kept
 # GPU vendors each AI engine runs on. vLLM's Intel image hangs Arc A-series GPUs on long
@@ -117,6 +118,7 @@ ENGINE_VENDORS = {
     "llamacpp": ("nvidia", "intel", "amd"),
     "magnitude": ("nvidia", "amd"),
     "basalt": ("nvidia",),  # and only Blackwell: see start_ai_session
+    "radiance": ("amd",),  # and only RDNA 3 or later: see start_ai_session
 }
 # A benchmark with its run time, and the first autotune run that has it ("Use these settings"
 # copies the step to a new run).
@@ -129,12 +131,12 @@ BENCHMARK_SQL = (
 )
 
 
-def _basalt_estimate(
+def _pack_estimate(
     size: int, pack: basalt.Pack | None, context: int, users: int
 ) -> fit_mod.Estimate:
-    """Estimate the GPU memory of a Basalt session.
+    """Estimate the GPU memory of a session with Basalt or Radiance.
 
-    Basalt's memory follows the context as llama.cpp's does, so its overhead and share are used.
+    Their memory follows the context as llama.cpp's does, so its overhead and share are used.
 
     Args:
         size: Bytes of the file.
@@ -913,7 +915,7 @@ class Service:
         path = self.models.path_for(info.repo)
         if chosen is not None:
             existing = next((m for m in self.models.models() if m.repo == info.repo), None)
-            other = (existing.gguf or existing.pack) if existing else None
+            other = (existing.gguf or existing.pack()) if existing else None
             if other is not None and other.name != chosen.name:
                 raise ValidationError(
                     f"{info.repo} already has {other.name}. Delete it first to download another "
@@ -1018,10 +1020,10 @@ class Service:
             chosen = info.gguf_model(gguf)
             token = self.hf_token()
             if chosen in info.packs:
-                pack = self.hub.basalt_pack(
+                pack = self.hub.pack_facts(
                     info.repo, info.revision, chosen.name, token, self.ai_users()
                 )
-                estimate = _basalt_estimate(
+                estimate = _pack_estimate(
                     chosen.bytes, pack, fit_mod.DEFAULT_CONTEXT, self.ai_users()
                 )
                 return estimate, fit_mod.check(estimate, self.model_gpu(), self.host_free())
@@ -1049,7 +1051,7 @@ class Service:
         return estimate, fit_mod.check(estimate, self.model_gpu(), self.host_free())
 
     def _model_file(self, model: LocalModel) -> GgufModel | None:
-        """Return the file that a model runs from: a GGUF file, a Basalt pack, or none.
+        """Return the file that a model runs from: a GGUF file, a pack, or none.
 
         Args:
             model: The downloaded model.
@@ -1060,7 +1062,7 @@ class Service:
         """
         found = model.file_for(self.ai_engine())
         if found is None and not model.has_safetensors:
-            found = model.gguf or model.pack
+            found = model.gguf or model.pack()
         return found
 
     def _estimate(
@@ -1086,9 +1088,9 @@ class Service:
             found = self._model_file(model)
             users, mtp = self.ai_users(), self.ai_mtp()
             mtp = mtp and self.ai_engine() == "llamacpp"
-        if found is not None and found.name.endswith(basalt.SUFFIX):
-            pack = basalt.read_file(str(model.path / found.name), users)
-            return _basalt_estimate(found.bytes, pack, context, users)
+        if found is not None and models_mod.pack_engine(found.name):
+            pack = models_mod.read_pack_file(model.path / found.name, users)
+            return _pack_estimate(found.bytes, pack, context, users)
         if found is not None:
             shape = gguf_mod.shape_of_file(str(model.path / found.name), users)
             layout = gguf_mod.layout_of_files([str(model.path / name) for name in found.files])
@@ -1122,7 +1124,7 @@ class Service:
         """Return the AI engine setting.
 
         Returns:
-            ``vllm``, ``llamacpp``, ``magnitude`` or ``basalt``.
+            ``vllm``, ``llamacpp``, ``magnitude``, ``basalt`` or ``radiance``.
         """
         engine = self.db.get_setting("ai_engine")
         return engine if engine in AI_ENGINES else "vllm"
@@ -1435,6 +1437,8 @@ class Service:
             raise ValidationError(
                 "The AI session with vLLM needs an NVIDIA or Intel GPU; llama.cpp also runs on AMD."
                 if engine == "vllm"
+                else "The AI session with Radiance needs an AMD GPU."
+                if engine == "radiance"
                 else "The AI session with Magnitude needs an NVIDIA or AMD GPU."
                 if engine == "magnitude"
                 else "The AI session needs a GPU (NVIDIA, Intel or AMD)."
@@ -1487,13 +1491,20 @@ class Service:
                 f"{model.repo} has no .basalt file, which Basalt needs. Download the Basalt "
                 "version of the model (often named …-Basalt)."
             )
+        if engine == "radiance" and found is None:
+            raise ValidationError(
+                f"{model.repo} has no .rad file, which Radiance needs. Download a Radiance "
+                "version of the model."
+            )
         if engine in FILE_ENGINES and found is None:
             raise ValidationError(
                 f"{model.repo} has no GGUF file, which {ENGINE_NAMES[engine]} needs. Download a "
                 "GGUF version of the model (often named …-GGUF)."
             )
         if engine == "vllm" and not model.has_safetensors:
-            engines = "Basalt" if model.gguf is None else "llama.cpp or Magnitude"
+            engines = "llama.cpp or Magnitude"
+            if model.gguf is None:
+                engines = ENGINE_NAMES[models_mod.pack_engine(model.pack().name)]
             raise ValidationError(
                 f"{model.repo} has no safetensors weights, which vLLM needs. Choose {engines} as "
                 "the AI engine (Settings) to run it."
@@ -1517,6 +1528,11 @@ class Service:
             raise ValidationError(
                 f"Basalt needs an NVIDIA Blackwell GPU (RTX 50 series). This is a {gpu.name}."
             )
+        if engine == "radiance" and self.gpus.amd_target(index) not in radiance.GPU_TARGETS:
+            raise ValidationError(
+                "Radiance needs an AMD Radeon GPU of the RX 7000 series or later (RDNA 3 or 4). "
+                f"This is a {gpu.name}."
+            )
         vendor = self.desktops.gpu_vendor().value
         xe_hpg = engine == "vllm" and is_xe_hpg(vendor, gpu.name)
         if xe_hpg and shape and tokens * shape.kv_per_token > XE_HPG_KV_BYTES:
@@ -1534,7 +1550,7 @@ class Service:
                 raise ValidationError("The GPU share must be between 10 % and 95 %.")
         backend, render_node = "", ""
         amd_backend = choice.backend if choice else self.amd_backend()
-        if engine in ("magnitude", "basalt"):
+        if engine in ("magnitude", "basalt", "radiance"):
             backend = engine
         elif engine == "llamacpp" and vendor == "amd" and amd_backend == "vulkan":
             backend = "vulkan"
@@ -1542,7 +1558,7 @@ class Service:
             render_node = self.gpus.amd_render_node(index) or ""
             if not render_node:
                 raise ValidationError(
-                    f"The render device of GPU {index} was not found, which Vulkan needs. "
+                    f"The render device of GPU {index} was not found, which the AI engine needs. "
                     "Use llama.cpp with ROCm (Settings)."
                 )
         one_slot = False
@@ -1571,6 +1587,7 @@ class Service:
             one_slot,
             found.files if found and engine in ("magnitude", "basalt") else (),
             engine == "llamacpp" and planned.mtp > 0,
+            self._host_pool(model, tokens, gpu.mem_total, choice) if engine == "radiance" else 0,
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
         # Open WebUI starts alongside (its image may need pulling: don't hold up the page).
@@ -1607,6 +1624,27 @@ class Service:
         """
         _, in_ram = self._estimate(model, context, choice).placement(gpu_bytes)
         return LLAMACPP_MOE_CACHE_MIB if in_ram else 0
+
+    def _host_pool(
+        self,
+        model: LocalModel,
+        context: int,
+        gpu_bytes: float,
+        choice: SessionChoice | None = None,
+    ) -> int:
+        """Return the system memory for the experts that do not fit on the GPU (Radiance), in MiB.
+
+        Args:
+            model: The downloaded model.
+            context: Tokens per session.
+            gpu_bytes: Total memory of the GPU.
+            choice: Engine, file and sessions instead of the AI settings (autotune).
+
+        Returns:
+            Their size with ``radiance.HOST_POOL_MARGIN``, or 0 when everything fits on the GPU.
+        """
+        estimate = self._estimate(model, context, choice)
+        return int(estimate.placement(gpu_bytes, radiance.HOST_POOL_MARGIN)[1] / 1024**2)
 
     def stop_ai_session(self, actor: str) -> None:
         """Stop the AI session (frees the GPU memory).
@@ -1899,7 +1937,7 @@ class Service:
             engine = self.ai_engine()
             vendor = self.desktops.gpu_vendor().value
             backend = ""
-            if engine in ("magnitude", "basalt"):
+            if engine in ("magnitude", "basalt", "radiance"):
                 backend = engine
             elif engine == "llamacpp":
                 backend = self.amd_backend() if vendor == "amd" else LLAMACPP_BACKENDS.get(vendor)
@@ -2106,7 +2144,7 @@ class Service:
             for the model, when this server's GPU can run them.
         """
         source, prefix = info, ""
-        if not info.packs:
+        if not any(models_mod.pack_engine(pack.name) == "basalt" for pack in info.packs):
             known, gpu = basalt.known_packs(info.repo), self.model_gpu()
             if known is None or gpu is None or not basalt.BLACKWELL_RE.search(gpu.name):
                 return []
@@ -2129,7 +2167,7 @@ class Service:
                 revision=source.revision if other else "",
             )
             for pack in source.packs
-            if pack.name.startswith(prefix)
+            if pack.name.startswith(prefix) and models_mod.pack_engine(pack.name) == "basalt"
         ]
 
     def _autotune_estimator(self, info: RepoInfo, sessions: int) -> autotune_mod.Estimator:
@@ -2159,14 +2197,14 @@ class Service:
                 return fit_mod.estimate(candidate.bytes, configs["config"], tokens, seqs=sessions)
             if candidate.engine == "basalt":
                 if candidate.name not in packs:
-                    packs[candidate.name] = self.hub.basalt_pack(
+                    packs[candidate.name] = self.hub.pack_facts(
                         candidate.repo or info.repo,
                         candidate.revision or info.revision,
                         candidate.name,
                         token,
                         sessions,
                     )
-                return _basalt_estimate(candidate.bytes, packs[candidate.name], tokens, sessions)
+                return _pack_estimate(candidate.bytes, packs[candidate.name], tokens, sessions)
             if "shape" not in shapes:
                 shapes["shape"] = self.hub.gguf_shape(
                     info.repo, info.revision, candidate.name, token, sessions

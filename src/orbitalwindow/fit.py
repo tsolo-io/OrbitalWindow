@@ -36,7 +36,7 @@ LLAMACPP_MTP_BYTES = 2 * GIB
 # Requests served at the same time when none are given (the "sessions at the same time" setting);
 # with vLLM, each keeps its own sliding window.
 VLLM_SEQS = 4
-DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
+DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2, "int8": 1}
 # GPU cache for the experts of a MoE model that stay in host memory (llama.cpp --moe-cache-mib).
 # The AI session turns it on when experts go to host memory. --fit keeps the GPU full, so the
 # cache pushes as many more bytes of experts into host memory (measured on amdai, #97).

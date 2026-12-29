@@ -100,6 +100,7 @@ nav = [
     { "0055 Magnitude engine" = "adr/0055-magnitude-engine.md" },
     { "0056 Basalt engine" = "adr/0056-basalt-engine.md" },
     { "0057 Custom logo and name" = "adr/0057-custom-logo-and-name.md" },
+    { "0058 Radiance engine" = "adr/0058-radiance-engine.md" },
   ] },
 ]
 

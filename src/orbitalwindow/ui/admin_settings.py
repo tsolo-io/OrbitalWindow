@@ -25,6 +25,7 @@ ENGINE_OPTIONS = {
     "llamacpp": "llama.cpp",
     "magnitude": "Magnitude",
     "basalt": "Basalt (NVIDIA RTX 50 series only)",
+    "radiance": "Radiance (AMD Radeon RX 7000 series or later only)",
 }
 AMD_BACKEND_OPTIONS = {"rocm": "ROCm", "vulkan": "Vulkan"}
 SLOT_HINTS = {
@@ -202,7 +203,8 @@ def admin_settings(request: Request) -> RedirectResponse | None:
                     "and reads long prompts faster there. It runs on NVIDIA and AMD GPUs, and it "
                     "has no code completion for editors. Basalt is fast on NVIDIA Blackwell GPUs "
                     "(RTX 50 series), also for models that are larger than the GPU memory. "
-                    "It loads only .basalt models."
+                    "It loads only .basalt models. Radiance is made for AMD Radeon GPUs (RX 7000 "
+                    "series or later, Radeon AI PRO). It loads only .rad models."
                 ).classes("text-caption text-grey-7")
                 ui.label(
                     "vLLM does not work on Intel GPUs: on an Arc A770 a longer chat hangs the GPU. "

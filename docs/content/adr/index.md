@@ -71,3 +71,4 @@ Status is one of *proposed*, *accepted*, *superseded by NNNN*.
 | [0055](0055-magnitude-engine.md) | A third AI engine: Magnitude, for models larger than the GPU memory | proposed |
 | [0056](0056-basalt-engine.md) | A fourth AI engine: Basalt, for NVIDIA Blackwell GPUs | proposed |
 | [0057](0057-custom-logo-and-name.md) | An admin can replace the logo, the favicon and the text in the menu bar | proposed |
+| [0058](0058-radiance-engine.md) | A fifth AI engine: Radiance, for AMD Radeon GPUs | proposed |
