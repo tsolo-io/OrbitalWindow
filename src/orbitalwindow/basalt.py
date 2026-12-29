@@ -142,7 +142,19 @@ def known_packs(repo: str) -> tuple[str, str] | None:
     Returns:
         The repository, and how the names of the model's files start; None when there is none.
     """
-    return KNOWN.get(FORMAT_RE.sub("", repo.rpartition("/")[2].lower()))
+    return KNOWN.get(model_name(repo))
+
+
+def model_name(repo: str) -> str:
+    """Return the name of a model without its organisation and its format.
+
+    Args:
+        repo: The model id, e.g. ``unsloth/Qwen4-35B-A3B-GGUF``.
+
+    Returns:
+        For example ``qwen4-35b-a3b``.
+    """
+    return FORMAT_RE.sub("", repo.rpartition("/")[2].lower())
 
 
 def read_pack(read: Callable[[int, int], bytes], seqs: int = gguf.SWA_SEQS) -> Pack | None:

@@ -72,4 +72,6 @@ in part, so a start after a restart of the server takes longer. The prompt was v
   file. An AI manager can set it by hand for a model.
 - Radiance also has models for images, video and sound in the same format. The AI session is made
   for chat models only.
-- Autotune does not test Radiance yet. That is a separate change.
+- Autotune tests Radiance on a GPU that it supports, with one file, as it does for Basalt. The
+  repositories are a list in the code (`radiance.KNOWN`), only of the author of Radiance. A new
+  model needs a new line there.
