@@ -1502,9 +1502,13 @@ class Service:
                 "GGUF version of the model (often named …-GGUF)."
             )
         if engine == "vllm" and not model.has_safetensors:
-            engines = "llama.cpp or Magnitude"
+            engines, pack = "llama.cpp or Magnitude", model.pack()
+            if model.gguf is None and pack is None:  # for example only a ``config.json``
+                raise ValidationError(
+                    f"{model.repo} has no weights on the server. Delete it and download it again."
+                )
             if model.gguf is None:
-                engines = ENGINE_NAMES[models_mod.pack_engine(model.pack().name)]
+                engines = ENGINE_NAMES[models_mod.pack_engine(pack.name)]
             raise ValidationError(
                 f"{model.repo} has no safetensors weights, which vLLM needs. Choose {engines} as "
                 "the AI engine (Settings) to run it."

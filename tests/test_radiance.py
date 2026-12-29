@@ -228,6 +228,24 @@ def test_other_engines_refuse_the_file(service, rad_on_disk, monkeypatch):
         service.start_ai_session("boss", rad_on_disk, 0, 8192, 0.5)
 
 
+def test_a_folder_without_weights(service, monkeypatch):
+    """A folder with only a ``config.json`` gets a clear message with each engine."""
+    folder = service.models.root / "a" / "b"
+    folder.mkdir(parents=True)
+    (folder / "config.json").write_text("{}")
+    gpu = GpuStat(0, "NVIDIA GeForce RTX 5080", 0, 0, 16 * GIB)
+    monkeypatch.setattr(service.gpus, "stats", lambda: [gpu])
+    for engine, text in (
+        ("vllm", "no weights on the server"),
+        ("llamacpp", "no GGUF file"),
+        ("basalt", r"no \.basalt file"),
+        ("radiance", r"no \.rad file"),
+    ):
+        service.update_settings("boss", {"ai_engine": engine})
+        with pytest.raises(ValidationError, match=text):
+            service.start_ai_session("boss", "a/b", 0, 8192, 0.5)
+
+
 def test_needs_a_new_radeon(service, rad_on_disk, radeon, monkeypatch):
     """An NVIDIA GPU and an older AMD GPU are refused before the image is downloaded."""
     service.update_settings("boss", {"ai_engine": "radiance"})
