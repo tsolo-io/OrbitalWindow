@@ -158,11 +158,11 @@ def test_read_pack_from_the_hub():
 
     transport = httpx2.MockTransport(answer)
     hub = HubClient(client=httpx2.Client(base_url="https://hub.test", transport=transport))
-    assert hub.basalt_pack("a/b", "c", "m.basalt", None, 2).experts == 17 * GIB
+    assert hub.pack_facts("a/b", "c", "m.basalt", None, 2).experts == 17 * GIB
     assert ranges == [(0, 65535), (65536, len(data) - 1)]
     transport = httpx2.MockTransport(lambda request: httpx2.Response(200, content=data))
     hub = HubClient(client=httpx2.Client(base_url="https://hub.test", transport=transport))
-    assert hub.basalt_pack("a/b", "c", "m.basalt", None, 2) is None
+    assert hub.pack_facts("a/b", "c", "m.basalt", None, 2) is None
 
 
 def test_spec():
@@ -242,8 +242,8 @@ def test_fit(service, pack_on_disk, blackwell, monkeypatch):
     assert (estimate.weights, estimate.lazy) == (18 * GIB, 11 * GIB)
     siblings = [{"rfilename": "Qwen4-NVFP4.basalt", "size": 30 * GIB}]
     info = parse_repo_info({"id": pack_on_disk, "sha": "c", "siblings": siblings})
-    pack = basalt.read_file(str(model.path / model.pack.name))
-    monkeypatch.setattr(service.hub, "basalt_pack", lambda *args: pack)
+    pack = basalt.read_file(str(model.path / model.pack().name))
+    monkeypatch.setattr(service.hub, "pack_facts", lambda *args: pack)
     estimate, verdict = service.fit_for_download(info, "Qwen4-NVFP4.basalt")
     assert estimate.experts == 17 * GIB and verdict.level == "host"
 

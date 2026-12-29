@@ -228,6 +228,7 @@ def session_card(
                     "minutes more).",
                     "basalt": "AI engine: Basalt (.basalt models, RTX 50 series). The first start "
                     "builds its image, which can take 30 minutes.",
+                    "radiance": "AI engine: Radiance (.rad models, AMD Radeon GPUs).",
                 }[engine]
             )
             share_row.set_visibility(not uses_file)

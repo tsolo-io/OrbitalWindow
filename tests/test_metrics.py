@@ -230,6 +230,17 @@ def test_amd_index_follows_the_kfd_topology(tmp_path):
     assert [gpu.index for gpu in amd.stats()] == [1]
 
 
+def test_amd_target(tmp_path):
+    """The KFD topology gives the architecture, by the index of the GPU."""
+    amd = fake_sysfs(tmp_path)
+    nodes = tmp_path / "kfd"
+    with (nodes / "1" / "properties").open("a") as file:
+        file.write("gfx_target_version 120001\n")
+    with (nodes / "2" / "properties").open("a") as file:
+        file.write("gfx_target_version 90010\n")
+    assert [amd.target(index) for index in (0, 1, 2)] == ["gfx1201", "gfx90a", ""]
+
+
 def test_amd_built_in_graphics_alone_is_shown(tmp_path):
     """A host with only built-in graphics shows it, with a fallback name."""
     amd = fake_sysfs(tmp_path)

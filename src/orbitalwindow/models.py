@@ -26,6 +26,7 @@ import httpx2
 
 from . import basalt as basalt_mod
 from . import gguf as gguf_mod
+from . import radiance as radiance_mod
 from .fit import Shape
 from .gguf import GgufModel
 from .users import ValidationError
@@ -42,8 +43,49 @@ QUANT_MARKER = ".ow-quant"
 NAME_PART = r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}"
 REPO_RE = re.compile(rf"^{NAME_PART}/{NAME_PART}$")
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+# The engines with their own file format, and the module that reads it.
+PACK_MODULES = {"basalt": basalt_mod, "radiance": radiance_mod}
+PACK_SUFFIXES = tuple(module.SUFFIX for module in PACK_MODULES.values())
 REVISION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 TOKEN_RE = re.compile(r"^hf_[A-Za-z0-9]{20,100}$")
+
+
+def pack_engine(name: str) -> str:
+    """Return the engine that a model file in an engine's own format is for.
+
+    Args:
+        name: The file.
+
+    Returns:
+        ``basalt`` or ``radiance``; "" for another file.
+    """
+    return next((e for e, module in PACK_MODULES.items() if name.endswith(module.SUFFIX)), "")
+
+
+def find_packs(files: list[tuple[str, int]]) -> list[GgufModel]:
+    """List the packs of every engine in a repository or folder.
+
+    Args:
+        files: (path, bytes) of the files.
+
+    Returns:
+        One model per pack, smallest first.
+    """
+    found = [pack for module in PACK_MODULES.values() for pack in module.packs(files)]
+    return sorted(found, key=lambda pack: (pack.bytes, pack.name))
+
+
+def read_pack_file(path: Path, seqs: int) -> basalt_mod.Pack | None:
+    """Read the facts of a pack on this server.
+
+    Args:
+        path: The pack (its first part).
+        seqs: Requests served at the same time.
+
+    Returns:
+        The facts, or None when they can't be read.
+    """
+    return PACK_MODULES[pack_engine(path.name)].read_file(str(path), seqs)
 
 
 def validate_repo(repo: str) -> str:
@@ -108,10 +150,10 @@ class RepoInfo:
     license: str
     files: tuple[tuple[str, int], ...]  # (path, bytes) of the files that will be downloaded
     gguf: tuple[GgufModel, ...] = ()  # GGUF models (one per quantisation), for llama.cpp
-    packs: tuple[GgufModel, ...] = ()  # Basalt's packs
+    packs: tuple[GgufModel, ...] = ()  # the files of Basalt and Radiance, see ``pack_engine``
 
     def gguf_model(self, name: str) -> GgufModel:
-        """Return one of the repository's GGUF models or Basalt packs.
+        """Return one of the repository's GGUF models or packs.
 
         Args:
             name: Its file name (the first part of a split model), as listed in ``gguf`` or
@@ -180,7 +222,7 @@ def parse_repo_info(data: dict[str, Any]) -> RepoInfo:
         license=licence if isinstance(licence, str) else ", ".join(licence),
         files=files,
         gguf=tuple(gguf_mod.group_files(siblings)),
-        packs=tuple(basalt_mod.packs(siblings)),
+        packs=tuple(find_packs(siblings)),
     )
 
 
@@ -288,10 +330,10 @@ class HubClient:
 
         return fetch
 
-    def basalt_pack(
+    def pack_facts(
         self, repo: str, revision: str, name: str, token: str | None, seqs: int
     ) -> basalt_mod.Pack | None:
-        """Read the facts of a Basalt pack on the Hub from its header.
+        """Read the facts of a pack (Basalt or Radiance) on the Hub from its header.
 
         Args:
             repo: Model id, already validated.
@@ -317,7 +359,7 @@ class HubClient:
             # 206 only: a 200 would be the whole pack, tens of GB.
             return response.content if response.status_code == 206 else b""
 
-        return basalt_mod.read_pack(read, seqs)
+        return PACK_MODULES[pack_engine(name)].read_pack(read, seqs)
 
     def gguf_shape(
         self, repo: str, revision: str, name: str, token: str | None, seqs: int = gguf_mod.SWA_SEQS
@@ -383,14 +425,16 @@ class LocalModel:
         """
         return self._chosen(self.ggufs)
 
-    @property
-    def pack(self) -> GgufModel | None:
-        """Return the model's Basalt pack, chosen as ``gguf`` is.
+    def pack(self, engine: str = "") -> GgufModel | None:
+        """Return the model's pack, chosen as ``gguf`` is.
+
+        Args:
+            engine: ``basalt`` or ``radiance``; empty for either.
 
         Returns:
             The pack, or None if there is none.
         """
-        return self._chosen(self.packs)
+        return self._chosen([p for p in self.packs if engine in ("", pack_engine(p.name))])
 
     def file_for(self, engine: str) -> GgufModel | None:
         """Return the file that an engine loads.
@@ -403,7 +447,7 @@ class LocalModel:
         """
         if engine == "vllm":
             return None
-        return self.pack if engine == "basalt" else self.gguf
+        return self.pack(engine) if engine in PACK_MODULES else self.gguf
 
     def _chosen(self, found: list[GgufModel]) -> GgufModel | None:
         """Return the file that the folder's marker names, else the smallest.
@@ -456,12 +500,12 @@ class LocalModel:
 
     @property
     def packs(self) -> list[GgufModel]:
-        """Return every Basalt pack in the folder.
+        """Return every pack (Basalt, Radiance) in the folder.
 
         Returns:
             The packs, smallest first.
         """
-        return basalt_mod.packs(self._files(f"*{basalt_mod.SUFFIX}"))
+        return find_packs([f for s in PACK_SUFFIXES for f in self._files(f"*{s}")])
 
     def _files(self, pattern: str) -> list[tuple[str, int]]:
         """List the model files in the folder.
@@ -479,7 +523,7 @@ class LocalModel:
         ]
 
     def gguf_named(self, name: str) -> GgufModel:
-        """Return one GGUF model or Basalt pack of the folder by its file name.
+        """Return one GGUF model or pack of the folder by its file name.
 
         Args:
             name: The file to load (the first part of a split model).
@@ -590,7 +634,8 @@ class ModelLibrary:
     def models(self) -> list[LocalModel]:
         """List the downloaded models: folders ``<org>/<name>`` with a model.
 
-        A model is a ``config.json``, a GGUF file or a Basalt pack.
+        A model is a ``config.json``, a GGUF file or a pack (Basalt, Radiance).
+
         Returns:
             The models, sorted by id.
         """
@@ -608,7 +653,7 @@ class ModelLibrary:
                     marker = next(
                         (
                             file
-                            for pattern in ("*.gguf", f"*{basalt_mod.SUFFIX}")
+                            for pattern in ("*.gguf", *(f"*{s}" for s in PACK_SUFFIXES))
                             for file in folder.rglob(pattern)
                             if HF_META_DIR not in file.relative_to(folder).parts
                         ),

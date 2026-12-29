@@ -25,7 +25,7 @@ import docker
 import httpx2
 from docker.types import DeviceRequest
 
-from . import basalt, magnitude
+from . import basalt, magnitude, radiance
 from .config import Settings
 from .db import Database
 from .dockerstate import member_names
@@ -66,8 +66,8 @@ LLAMACPP_BACKENDS = {"nvidia": "cuda", "intel": "intel", "amd": "rocm"}
 AMD_BACKENDS = ("rocm", "vulkan")  # llama.cpp on AMD: the admin chooses (#98)
 # The engines that load a GGUF file; vLLM loads safetensors.
 GGUF_ENGINES = ("llamacpp", "magnitude")
-# The engines that load one chosen file of the model folder (Basalt: its own format).
-FILE_ENGINES = (*GGUF_ENGINES, "basalt")
+# The engines that load one chosen file of the model folder (Basalt, Radiance: their own format).
+FILE_ENGINES = (*GGUF_ENGINES, "basalt", "radiance")
 LABEL_REPO = "ow.ai.repo"
 LABEL_SESSION = "ow.ai.session"
 # vLLM's tool call parser per model family (config.json ``model_type``). Open WebUI asks the model
@@ -104,17 +104,18 @@ class SessionRequest:
     reasoning_parser: str = ""  # vLLM reasoning parser; empty: thinking stays in the answer
     gpu_vendor: str = "nvidia"  # nvidia: CUDA image; intel: XPU image
     xe_hpg: bool = False  # Intel Arc A-series or Flex: see XE_HPG_NAMES
-    engine: str = "vllm"  # vllm | llamacpp | magnitude | basalt
-    model_file: str = ""  # the GGUF file or Basalt pack in the model folder
+    engine: str = "vllm"  # vllm | llamacpp | magnitude | basalt | radiance
+    model_file: str = ""  # the file in the model folder, for ``FILE_ENGINES``
     moe_cache_mib: int = 0  # llama.cpp: GPU cache for experts kept in host memory; 0: none
     backend: str = ""  # llama.cpp on AMD: rocm or vulkan; empty: the vendor's default
-    render_node: str = ""  # Vulkan: the GPU's render device (/dev/dri/renderD…)
+    render_node: str = ""  # Vulkan, Radiance: the GPU's render device (/dev/dri/renderD…)
     users: int = DEFAULT_USERS  # requests served at the same time; more wait in a queue
     image: str = ""  # the engine image to use instead of the settings' (a benchmark's, #130)
     revision: str = ""  # the model's commit, kept with the session
     one_slot: bool = False  # Basalt: the model runs one request at a time
     model_files: tuple[str, ...] = ()  # Magnitude, Basalt: every part of the file
     mtp: bool = False  # llama.cpp: draft with the model's MTP layers (#141)
+    host_pool_mib: int = 0  # Radiance: system memory for experts that do not fit on the GPU
 
 
 def is_xe_hpg(vendor: str, gpu_name: str) -> bool:
@@ -233,6 +234,8 @@ def session_spec(
         return magnitude_spec(request, settings, api_key, labels)
     if request.engine == "basalt":
         return basalt_spec(request, settings, api_key, labels)
+    if request.engine == "radiance":
+        return radiance_spec(request, settings, api_key, labels)
     intel = request.gpu_vendor == "intel"
     return {
         "image": session_image(request, settings),
@@ -311,7 +314,7 @@ def engine_image(settings: Settings, engine: str, vendor: str, backend: str = ""
 
     Args:
         settings: Application settings (the images).
-        engine: ``vllm``, ``llamacpp``, ``magnitude`` or ``basalt``.
+        engine: ``vllm``, ``llamacpp``, ``magnitude``, ``basalt`` or ``radiance``.
         vendor: The GPU setting.
         backend: The llama.cpp backend; empty for the vendor's default.
 
@@ -324,6 +327,8 @@ def engine_image(settings: Settings, engine: str, vendor: str, backend: str = ""
         return settings.magnitude_image
     if engine == "basalt":
         return f"{basalt.IMAGE}:{settings.basalt_version}"
+    if engine == "radiance":
+        return settings.radiance_image
     return settings.vllm_intel_image if vendor == "intel" else settings.vllm_image
 
 
@@ -475,6 +480,49 @@ def magnitude_spec(
     }
 
 
+def radiance_spec(
+    request: SessionRequest, settings: Settings, api_key: str, labels: dict[str, str]
+) -> dict[str, Any]:
+    """Build the ``containers.run`` arguments for a Radiance session.
+
+    Same name, network, port, key and API path as a vLLM session.
+
+    Args:
+        request: What to serve and with which resources (``render_node``: the GPU).
+        settings: Application settings.
+        api_key: The key clients must send.
+        labels: The container labels.
+
+    Returns:
+        Keyword arguments for ``client.containers.run``.
+    """
+    return radiance.spec(
+        session_image(request, settings),
+        f"{settings.models_dir}/{request.repo}",
+        request.model_file,
+        request.render_node,
+        radiance.config(
+            request.model_file,
+            request.repo,
+            request.context,
+            request.users,
+            PORT,
+            request.host_pool_mib,
+        ),
+        api_key,
+        PORT,
+        settings.tz,
+    ) | {
+        "name": CONTAINER,
+        "hostname": CONTAINER,
+        "detach": True,
+        "labels": labels,
+        "network": NETWORK,
+        "security_opt": ["no-new-privileges"],
+        "restart_policy": {"Name": "no"},
+    }
+
+
 def basalt_spec(
     request: SessionRequest, settings: Settings, api_key: str, labels: dict[str, str]
 ) -> dict[str, Any]:
@@ -587,7 +635,7 @@ class SessionChoice:
     They are autotune's options (#122), or the settings of a benchmark (#130).
     """
 
-    engine: str  # vllm | llamacpp | magnitude | basalt
+    engine: str  # vllm | llamacpp | magnitude | basalt | radiance
     backend: str  # llama.cpp on AMD: rocm | vulkan; otherwise ignored
     model_file: str  # the GGUF file; "" for vLLM
     users: int  # sessions at the same time
