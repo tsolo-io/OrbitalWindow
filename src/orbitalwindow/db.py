@@ -313,6 +313,13 @@ MIGRATIONS: list[str] = [
     ALTER TABLE benchmarks ADD COLUMN mtp BOOLEAN;
     ALTER TABLE autotune_steps ADD COLUMN mtp BOOLEAN NOT NULL DEFAULT FALSE;
     """,
+    # 9: drafting is a choice for the whole plan, and no longer an extra step (#141).
+    """
+    ALTER TABLE autotune_runs ADD COLUMN mtp BOOLEAN NOT NULL DEFAULT FALSE;
+    UPDATE autotune_steps SET status = 'cancelled',
+        error = 'Drafting (MTP) is now a choice for the whole plan.'
+        WHERE kind = 'mtp' AND status = 'planned';
+    """,
 ]
 
 

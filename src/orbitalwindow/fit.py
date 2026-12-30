@@ -144,8 +144,8 @@ class Estimate:
     lazy: float = 0.0  # not in ``weights``: tensors that llama.cpp reads from disk when needed
     # Contexts that the full-attention layers keep: llama.cpp keeps one for each user (#120).
     contexts: int = 1
-    has_mtp: bool = False  # llama.cpp can draft with this file's MTP layers
-    mtp: float = 0.0  # part of ``overhead``: the memory for drafting, when it is on
+    has_mtp: bool = False  # the engine can draft with this model's MTP layers
+    mtp: float = 0.0  # part of ``overhead``: llama.cpp's memory for drafting, when it is on
 
     @property
     def total(self) -> float:
@@ -240,8 +240,9 @@ def estimate(
         contexts: llama.cpp: the sessions at the same time. Each keeps its own cache of the full
             context, so one user's long prompt never takes the room of another (#120). vLLM
             shares one cache and makes requests wait when it is full: 1.
-        has_mtp: llama.cpp: the file has MTP layers.
-        mtp: llama.cpp: draft with them; ignored without the layers.
+        has_mtp: The engine can draft with the model's MTP layers.
+        mtp: Draft with them; ignored without the layers. Only llama.cpp needs more memory: vLLM's
+            layers are in ``weights``, and it takes its share of the GPU at the start.
 
     Returns:
         The estimate.
@@ -268,7 +269,7 @@ def estimate(
             drafting,
         )
     overhead, share = OVERHEAD_BYTES + OVERHEAD_SHARE * weights, GPU_SHARE
-    return Estimate(weights, kv_cache, overhead, context, shape, share)
+    return Estimate(weights, kv_cache, overhead, context, shape, share, has_mtp=has_mtp)
 
 
 def suggest_context(

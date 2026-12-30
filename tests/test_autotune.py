@@ -519,17 +519,48 @@ def test_the_service_adds_the_known_basalt_repository(amd_server, monkeypatch):
     assert again["steps"][0]["text"].startswith("Download jesdga/Gemma-4-Basalt F8")
 
 
-def test_a_model_with_mtp_layers_gets_one_more_run():
-    """The plan tests the best option again with MTP, before the finish step (#141)."""
+def with_mtp(candidate: Candidate, tokens: int) -> fit.Estimate:
+    """Estimate a model whose files all have MTP layers."""
+    return replace(estimate(2)(candidate, tokens), has_mtp=True)
 
-    def with_mtp(candidate: Candidate, tokens: int) -> fit.Estimate:
-        return replace(estimate(2)(candidate, tokens), has_mtp=True)
 
-    without = plan()
-    result = autotune.make_plan("coding", 2, "u/M", "abc", candidates(), facts(), with_mtp)
-    assert [s.kind for s in result.steps][-2:] == ["mtp", "finish"]
-    assert "mtp" not in [s.kind for s in without.steps]
-    assert result.runs == without.runs + 1
-    llamacpp = [s.seconds for s in result.steps if s.option and s.option.engine == "llamacpp"]
-    assert result.steps[-2].seconds == max(llamacpp)
-    assert result.seconds == without.seconds + max(llamacpp)
+def mtp_plan(estimator=with_mtp, mtp=True, **changes) -> autotune.Plan:
+    """Plan with drafting (MTP)."""
+    return autotune.make_plan(
+        "coding", 2, "u/M", "abc", candidates(), facts(**changes), estimator, mtp=mtp
+    )
+
+
+def test_drafting_is_used_where_it_can_be():
+    """llama.cpp drafts, but not with a quant that leaves no memory for it; Magnitude never does."""
+    result = mtp_plan()
+    options = [step.option for step in result.steps if step.option]
+    assert {option.engine for option in options} >= {"llamacpp", "magnitude"}
+    for option in options:
+        assert option.mtp is (option.engine == "llamacpp" and option.quant == "Q4_K_M")
+        assert ("drafting (MTP)" in option.label) is option.mtp
+    assert len(options) == plan().runs  # no extra runs
+    assert [line for line in result.skipped if "without drafting" in line] == [
+        "Q6_K is tested without drafting (MTP): too little memory is left for it."
+    ]
+
+
+def test_drafting_is_off_or_not_possible():
+    """Off: no option drafts. On, but no file has the layers: the same plan, and it says why."""
+    assert not any(step.option.mtp for step in mtp_plan(mtp=False).steps if step.option)
+    result = mtp_plan(estimator=estimate(2))
+    assert result.steps == mtp_plan(mtp=False).steps
+    assert "Drafting (MTP) is not used" in result.skipped[-1]
+
+
+def test_drafting_does_not_push_a_model_out_of_the_gpu():
+    """An option that fits only without the memory for drafting is tested without it (#141)."""
+    task = autotune.TASK_TYPES["coding"]
+    candidate = next(item for item in candidates() if item.engine == "llamacpp")
+    needed = with_mtp(candidate, task.min_tokens).total / fit.LLAMACPP_SHARE
+    for room, drafts in ((1 * GIB, False), (3 * GIB, True)):
+        gpu = fit.Gpu("R9700", needed + room, needed + room)
+        found = autotune._fit(candidate, task, facts(gpu=gpu), with_mtp, "gpu")
+        assert found.on_gpu
+        again = autotune._with_mtp(found, task, facts(gpu=gpu), with_mtp, "gpu")
+        assert (again is not None) is drafts

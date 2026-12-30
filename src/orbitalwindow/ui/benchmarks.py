@@ -82,6 +82,18 @@ def memory_text(gpu_bytes: int | None, host_bytes: int | None) -> str:
     return " + ".join(parts) or "–"
 
 
+def drafting_text(mtp: bool | None) -> str:
+    """Say whether a model drafted with its MTP layers (#141).
+
+    Args:
+        mtp: The value; None for a benchmark from before #141, when it was always off.
+
+    Returns:
+        ``drafting (MTP) on`` or ``drafting (MTP) off``.
+    """
+    return f"drafting (MTP) {'on' if mtp else 'off'}"
+
+
 def settings_text(row: dict[str, Any]) -> str:
     """Describe the session settings a benchmark ran with.
 
@@ -95,16 +107,16 @@ def settings_text(row: dict[str, Any]) -> str:
     if row["gpu_index"] is None:
         return "–"
     share = f" · {row['gpu_share']:.0%}" if row["gpu_share"] else ""
+    drafting = drafting_text(row.get("mtp"))
     if row.get("engine"):  # not known for older benchmarks (#130)
         quant = quant_of(row["model_file"]) if row["engine"] in FILE_ENGINES else "safetensors"
-        mtp = " · drafting (MTP)" if row.get("mtp") else ""
         run_text = f" · autotune run {row['autotune_run']}" if row.get("autotune_run") else ""
         return (
             f"{BACKEND_LABELS.get(row['backend'], row['backend'])} · {quant} · "
-            f"{row['context']:,} tokens per session · {row['sessions']} sessions{mtp}{share}"
-            f"{run_text}"
+            f"{row['context']:,} tokens per session · {row['sessions']} sessions · "
+            f"{drafting}{share}{run_text}"
         )
-    return f"GPU {row['gpu_index']} · {row['context']:,} tokens{share}"
+    return f"GPU {row['gpu_index']} · {row['context']:,} tokens · {drafting}{share}"
 
 
 def load_text(wanted: BenchmarkSettings) -> list[str]:
@@ -121,7 +133,7 @@ def load_text(wanted: BenchmarkSettings) -> list[str]:
     lines = [
         f"{BACKEND_LABELS.get(choice.backend, choice.backend)}, {wanted.quant}, GPU "
         f"{wanted.gpu_index}, {wanted.context:,} tokens per session, {choice.users} sessions"
-        f"{', drafting (MTP)' if choice.mtp else ''}{share}."
+        f", {drafting_text(choice.mtp)}{share}."
     ]
     if wanted.missing:
         lines.append(
