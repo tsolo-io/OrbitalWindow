@@ -28,6 +28,7 @@ from . import fit as fit_mod
 from . import gguf as gguf_mod
 from . import groups as groups_mod
 from . import models as models_mod
+from . import mtp as mtp_mod
 from . import ssh as ssh_mod
 from . import terminal as terminal_mod
 from . import users as users_mod
@@ -1087,7 +1088,7 @@ class Service:
         else:
             found = self._model_file(model)
             users, mtp = self.ai_users(), self.ai_mtp()
-            mtp = mtp and self.ai_engine() == "llamacpp"
+            mtp = mtp and self.ai_engine() in mtp_mod.ENGINES
         if found is not None and models_mod.pack_engine(found.name):
             pack = models_mod.read_pack_file(model.path / found.name, users)
             return _pack_estimate(found.bytes, pack, context, users)
@@ -1106,7 +1107,14 @@ class Service:
                 has_mtp=bool(layout) and layout.mtp,
                 mtp=mtp,
             )
-        return fit_mod.estimate(model.weights, model.config(), context, seqs=users)
+        config = model.config()
+        vendor = self.desktops.gpu_vendor().value
+        can_draft = mtp_mod.vllm_can_draft(
+            vendor, config, lambda: mtp_mod.folder_tensors(model.path)
+        )
+        return fit_mod.estimate(
+            model.weights, config, context, seqs=users, has_mtp=can_draft, mtp=mtp
+        )
 
     def fit_for_local(self, model: LocalModel) -> tuple[fit_mod.Estimate, fit_mod.Verdict]:
         """Estimate whether a downloaded model fits on the GPU.
@@ -1163,7 +1171,9 @@ class Service:
         return number
 
     def ai_mtp(self) -> bool:
-        """Tell whether llama.cpp drafts with the MTP layers of a model that has them (#141).
+        """Tell whether the engine drafts with the MTP layers of a model that has them (#141).
+
+        It is a request: a model or an engine that can't draft runs without it.
 
         Returns:
             The "Drafting (MTP)" setting; off when it is not set.
@@ -1171,7 +1181,7 @@ class Service:
         return self.db.get_setting("ai_mtp") == "1"
 
     def set_ai_mtp(self, actor: str, on: bool) -> None:
-        """Save whether llama.cpp drafts with the MTP layers.
+        """Save whether the engine drafts with the MTP layers.
 
         It applies when the session is next started, and to the fit estimates.
 
@@ -1311,7 +1321,7 @@ class Service:
         Returns:
             ``context`` (capped at the model's maximum), ``max_context``, ``gpu_share``, the
             ``estimate``, the ``verdict``, ``short_for_coding`` (the context is shorter than
-            coding tools need) and ``can_draft`` (llama.cpp can draft with its MTP layers).
+            coding tools need) and ``can_draft`` (the engine can draft with its MTP layers).
 
         Raises:
             ValidationError: If the model is not downloaded.
@@ -1334,7 +1344,7 @@ class Service:
             "estimate": estimate,
             "verdict": fit_mod.check(estimate, gpu, self.host_free()),
             "short_for_coding": estimate.context < fit_mod.CODING_CONTEXT,
-            "can_draft": estimate.has_mtp and self.ai_engine() == "llamacpp",
+            "can_draft": estimate.has_mtp and self.ai_engine() in mtp_mod.ENGINES,
         }
 
     def _local_model(self, repo: str) -> LocalModel:
@@ -1570,6 +1580,7 @@ class Service:
             pack = basalt.read_file(str(model.path / found.name))
             one_slot = bool(pack) and pack.architecture.startswith(basalt.ONE_SLOT_ARCHITECTURES)
         config, template = model.config() or {}, model.chat_template()
+        wants_mtp = choice.mtp if choice else self.ai_mtp()
         request = SessionRequest(
             model.repo,
             index,
@@ -1590,7 +1601,7 @@ class Service:
             model.revision_of(found.name if found and engine in FILE_ENGINES else "config.json"),
             one_slot,
             found.files if found and engine in ("magnitude", "basalt") else (),
-            engine == "llamacpp" and planned.mtp > 0,
+            wants_mtp and planned.has_mtp and engine in mtp_mod.ENGINES,
             self._host_pool(model, tokens, gpu.mem_total, choice) if engine == "radiance" else 0,
         )
         session_id = self.ai.start(request, self.ai_api_key(), actor)
@@ -1995,7 +2006,7 @@ class Service:
         self.update_settings(actor, values)
         self.db.set_setting("ai_users", str(choice.users))
         self.db.audit(actor, "ai.users", detail=str(choice.users))
-        if choice.engine == "llamacpp":
+        if choice.engine in mtp_mod.ENGINES:
             self.set_ai_mtp(actor, choice.mtp)
 
     def load_benchmark_settings(self, actor: str, bench_id: int) -> BenchmarkSettings:
@@ -2202,8 +2213,20 @@ class Service:
         def estimate(candidate: autotune_mod.Candidate, tokens: int) -> fit_mod.Estimate:
             if candidate.engine == "vllm":
                 if "config" not in configs:
-                    configs["config"] = self.hub.config(info.repo, info.revision, token)
-                return fit_mod.estimate(candidate.bytes, configs["config"], tokens, seqs=sessions)
+                    config = self.hub.config(info.repo, info.revision, token)
+                    configs["config"] = config
+                    configs["mtp"] = mtp_mod.vllm_can_draft(
+                        self.desktops.gpu_vendor().value,
+                        config,
+                        lambda: self.hub.tensors(info, token),
+                    )
+                return fit_mod.estimate(
+                    candidate.bytes,
+                    configs["config"],
+                    tokens,
+                    seqs=sessions,
+                    has_mtp=configs["mtp"],
+                )
             if candidate.engine in models_mod.PACK_MODULES:
                 if candidate.name not in packs:
                     packs[candidate.name] = self.hub.pack_facts(
@@ -2246,6 +2269,7 @@ class Service:
         repo: str,
         priority: str = "quick",
         memory: str = "gpu",
+        mtp: bool = False,
     ) -> int:
         """Make and save an autotune plan; it runs only when an admin approves it.
 
@@ -2256,6 +2280,7 @@ class Service:
             repo: The model (Hugging Face repository) as typed.
             priority: A key of ``autotune.PRIORITIES``.
             memory: A key of ``autotune.MEMORIES``.
+            mtp: Draft with the MTP layers in each option whose engine and model can (#141).
 
         Returns:
             The run id. A plan without run steps can be shown, but not approved.
@@ -2281,12 +2306,14 @@ class Service:
             self._autotune_estimator(info, number),
             priority,
             memory,
+            mtp,
         )
         vendor = self.desktops.gpu_vendor().value
         with self.db.transaction():
             run_id = self.db.scalar(
                 "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, skipped, "
-                "created_by, priority, memory) VALUES (?, ?, ?, ?, 'planned', ?, ?, ?, ?) "
+                "created_by, priority, memory, mtp) "
+                "VALUES (?, ?, ?, ?, 'planned', ?, ?, ?, ?, ?) "
                 "RETURNING id",
                 [
                     info.repo,
@@ -2297,6 +2324,7 @@ class Service:
                     actor,
                     priority,
                     memory,
+                    mtp,
                 ],
             )
             for position, step in enumerate(plan.steps):
@@ -2307,8 +2335,8 @@ class Service:
                 self.db.execute(
                     "INSERT INTO autotune_steps (run_id, position, kind, text, seconds, bytes, "
                     "quant, model_file, engine, backend, image, tokens, sessions, host_bytes, "
-                    "repo, revision) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "repo, revision, mtp) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [
                         run_id,
                         position,
@@ -2326,9 +2354,11 @@ class Service:
                         option.host_bytes if option else 0,
                         step.repo,
                         step.revision,
+                        option.mtp if option else False,
                     ],
                 )
         detail = f"{task_type} sessions={number} priority={priority} memory={memory}"
+        detail += " mtp" if mtp else ""
         self.db.audit(actor, "ai.autotune.plan", info.repo, detail)
         return run_id
 
@@ -2444,12 +2474,8 @@ class Service:
         steps = self.db.all(
             "SELECT * FROM autotune_steps WHERE run_id = ? ORDER BY position", [run_id]
         )
-        runs = sum(1 for step in steps if step["kind"] in autotune_mod.RUN_KINDS)
-        to_run = sum(
-            1
-            for step in steps
-            if step["kind"] in autotune_mod.RUN_KINDS and step["status"] == "planned"
-        )
+        runs = sum(1 for step in steps if step["kind"] == "run")
+        to_run = sum(1 for step in steps if step["kind"] == "run" and step["status"] == "planned")
         download = sum(step["bytes"] for step in steps if step["kind"] == "download")
         seconds = sum(step["seconds"] for step in steps)
         return run | {
@@ -2553,8 +2579,15 @@ class Service:
         with self.db.transaction():
             run_id = self.db.scalar(
                 "INSERT INTO autotune_runs (repo, revision, task_type, sessions, status, "
-                "created_by) VALUES (?, ?, ?, ?, 'planned', ?) RETURNING id",
-                [old["repo"], old["revision"], old["task_type"], step["sessions"], actor],
+                "created_by, mtp) VALUES (?, ?, ?, ?, 'planned', ?, ?) RETURNING id",
+                [
+                    old["repo"],
+                    old["revision"],
+                    old["task_type"],
+                    step["sessions"],
+                    actor,
+                    step["mtp"],
+                ],
             )
             for position, new in enumerate(steps):
                 if new["kind"] == "run":

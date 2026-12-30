@@ -13,7 +13,7 @@ from nicegui import run, ui
 
 from ..autotune import BACKEND_LABELS, MEMORIES, PRIORITIES, TASK_TYPES
 from ..users import ValidationError
-from .benchmarks import memory_text, percent
+from .benchmarks import drafting_text, memory_text, percent
 from .common import authenticate, frame, guarded, local_time, service
 
 EXPLANATION = (
@@ -73,7 +73,7 @@ def option_text(step: dict[str, Any]) -> str:
     backend = BACKEND_LABELS.get("" if step["engine"] == "vllm" else step["backend"], "")
     return (
         f"{backend}, {step['quant']}, {step['tokens'] or 0:,} tokens per session, "
-        f"{step['sessions']} sessions{', drafting (MTP)' if step['mtp'] else ''}"
+        f"{step['sessions']} sessions, {drafting_text(step['mtp'])}"
     )
 
 
@@ -129,7 +129,8 @@ def choice_text(run_row: dict[str, Any]) -> str:
     """
     if run_row["benchmark_id"]:
         return ""
-    texts = (PRIORITIES.get(run_row["priority"]), MEMORIES.get(run_row["memory"]))
+    drafting = "Drafting (MTP) where the engine and the model can" if run_row["mtp"] else ""
+    texts = (PRIORITIES.get(run_row["priority"]), MEMORIES.get(run_row["memory"]), drafting)
     return " ".join(f"{text}." for text in texts if text)
 
 
@@ -261,8 +262,14 @@ def autotune_page(request: Request) -> RedirectResponse | None:
                     memory_in = ui.select(MEMORIES, value="gpu", label="Memory").classes(
                         "min-w-[22rem]"
                     )
+                    mtp_in = ui.switch("Drafting (MTP)", value=svc.ai_mtp())
                     plan_btn = ui.button("Make a plan", icon="checklist").props("no-caps")
                 task_note = ui.label().classes("text-caption text-grey-7")
+                ui.label(
+                    "Drafting (MTP): the model guesses some tokens before it calculates them. When "
+                    "it is on, each option whose engine and model can draft is tested with it. The "
+                    "other options are tested without it."
+                ).classes("text-caption text-grey-7")
 
             with ui.card().classes("w-full gap-2") as run_card:
                 with ui.row().classes("w-full items-center"):
@@ -399,6 +406,7 @@ def autotune_page(request: Request) -> RedirectResponse | None:
                         (model_in.value or "").strip(),
                         priority_in.value,
                         memory_in.value,
+                        bool(mtp_in.value),
                     )
                 finally:
                     plan_btn.props(remove="loading")

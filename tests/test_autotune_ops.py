@@ -4,7 +4,7 @@
 
 """Autotune's operations on the service: sessions with an option, guards, quants (#122)."""
 
-from dataclasses import replace
+from unittest.mock import MagicMock
 
 import pytest
 from test_ai_session import gguf_on_disk, model_on_disk  # noqa: F401 - fixtures
@@ -223,11 +223,12 @@ def test_autotune_results_on_the_pages(service, two_quants):
     service.plan_use_settings("boss", step_id)  # a copy of the step: no second row
     (row,) = service.list_benchmarks()
     assert settings_text(row) == (
-        f"llama.cpp Vulkan · Q8_0 · 16,384 tokens per session · 2 sessions · autotune run {run_id}"
+        f"llama.cpp Vulkan · Q8_0 · 16,384 tokens per session · 2 sessions · "
+        f"drafting (MTP) off · autotune run {run_id}"
     )
     plan = service.get_autotune(run_id)
     assert option_text(plan["steps"][0]) == (
-        "llama.cpp Vulkan, Q8_0, 16,384 tokens per session, 2 sessions"
+        "llama.cpp Vulkan, Q8_0, 16,384 tokens per session, 2 sessions, drafting (MTP) off"
     )
     results = result_rows(plan)
     assert results[0]["best"] == "★" and results[0]["plus"] == "88.0 %"
@@ -267,7 +268,8 @@ def test_run_summary_says_where_a_run_is(service, two_quants):
         [run_id],
     )
     assert run_summary_text(service.get_autotune(run_id)) == (
-        "Took 95 min. Best: llama.cpp Vulkan, Q8_0, 16,384 tokens per session, 2 sessions."
+        "Took 95 min. Best: llama.cpp Vulkan, Q8_0, 16,384 tokens per session, 2 sessions, "
+        "drafting (MTP) off."
     )
     service.db.execute("UPDATE autotune_runs SET status = 'running' WHERE id = ?", [run_id])
     assert run_summary_text(service.get_autotune(run_id)).startswith("To do: ")
@@ -281,25 +283,6 @@ def add_mtp_layers(path):
     path.write_bytes(file_with_tensors(tensors, extra=QWEN3_8B))
 
 
-def test_mtp_needs_the_layers_and_the_memory(service, two_quants, monkeypatch):
-    """An option can draft only with MTP layers in its file and room on the GPU (#141)."""
-    ops = AutotuneOps(service, service.ai._client)
-    run = run_row(service)
-    assert "no MTP layers" in ops.mtp_problem(run, step())
-    add_mtp_layers(two_quants / "Qwen3-8B-Q8_0.gguf")
-    assert ops.mtp_problem(run, step()) == ""
-    gpu = service.gpus.stats()[0]
-    needed = service._estimate(
-        service._local_model(run["repo"]),
-        16384,
-        SessionChoice("llamacpp", "vulkan", "Qwen3-8B-Q8_0.gguf", 2),
-    ).total
-    small = replace(gpu, mem_total=int((needed + 1024**3) / 0.95))  # 1 GiB of room, not 2
-    monkeypatch.setattr(service.gpus, "stats", lambda: [small])
-    assert "too little GPU memory" in ops.mtp_problem(run, step())
-    assert ops.mtp_problem(run, step() | {"host_bytes": 1}) == ""  # experts can make the room
-
-
 def test_apply_with_drafting_saves_it(service, two_quants, monkeypatch):
     """The winner's drafting becomes the setting, and its session starts with it."""
     monkeypatch.setattr(service.gpus, "amd_render_node", lambda index: "/dev/dri/renderD128")
@@ -310,3 +293,28 @@ def test_apply_with_drafting_saves_it(service, two_quants, monkeypatch):
     command = service.ai._client.runs[-1][1]["command"]
     assert command[command.index("--spec-type") + 1] == "draft-mtp"
     assert service.db.scalar("SELECT mtp FROM ai_sessions ORDER BY id DESC LIMIT 1") is True
+
+
+def test_a_plan_keeps_the_drafting_choice(service, two_quants, monkeypatch):
+    """The plan, its steps and the audit log keep the choice (#141)."""
+    from orbitalwindow import autotune
+    from orbitalwindow.ui.autotune import choice_text
+
+    option = autotune.Option("llamacpp", "vulkan", "Q4_K_M", "m.gguf", 1, 65536, 2, mtp=True)
+    asked = []
+
+    def make_plan(*args):
+        """Return a plan with one drafting option."""
+        asked.append(args[-1])
+        steps = (autotune.Step("run", "r", option=option), autotune.Step("finish", "f"))
+        return autotune.Plan("coding", 2, "o/m", "abc", steps)
+
+    monkeypatch.setattr(autotune, "make_plan", make_plan)
+    monkeypatch.setattr(service, "inspect_model", lambda repo: MagicMock(repo=repo, revision="a"))
+    monkeypatch.setattr(service, "_autotune_candidates", lambda info: [])
+    run = service.get_autotune(service.plan_autotune("boss", "coding", 2, "o/m", mtp=True))
+    assert asked == [True] and run["mtp"]
+    assert [step["mtp"] for step in run["steps"]] == [True, False]
+    assert "Drafting (MTP)" in choice_text(run) and "Drafting" not in choice_text(run | {"mtp": 0})
+    detail = service.db.scalar("SELECT detail FROM audit WHERE action = 'ai.autotune.plan'")
+    assert detail.endswith(" mtp")

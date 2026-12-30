@@ -26,6 +26,7 @@ import httpx2
 
 from . import basalt as basalt_mod
 from . import gguf as gguf_mod
+from . import mtp as mtp_mod
 from . import radiance as radiance_mod
 from .fit import Shape
 from .gguf import GgufModel
@@ -293,6 +294,49 @@ class HubClient:
         except httpx2.HTTPError, ValueError:
             return None
         return data if isinstance(data, dict) else None
+
+    def tensors(self, info: RepoInfo, token: str | None) -> list[str]:
+        """Read the tensor names of a model's safetensors weights on the Hub.
+
+        Args:
+            info: The inspected repository.
+            token: Hugging Face token, or None.
+
+        Returns:
+            The names; empty when they can't be read.
+        """
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        base = f"/{info.repo}/resolve/{info.revision}"
+        paths = [path for path, _ in info.files]
+        if mtp_mod.INDEX_FILE in paths:
+            try:
+                response = self._client.get(
+                    f"{base}/{mtp_mod.INDEX_FILE}", headers=headers, follow_redirects=True
+                )
+                data = response.json() if response.status_code == 200 else None
+            except httpx2.HTTPError, ValueError:
+                return []
+            return mtp_mod.index_tensors(data)
+
+        names: list[str] = []
+        for path in paths:
+            if not path.endswith(".safetensors") or "/" in path:
+                continue
+
+            def read(offset: int, size: int, path: str = path) -> bytes:
+                """Fetch a part of the file; b"" on an error."""
+                ranged = headers | {"Range": f"bytes={offset}-{offset + size - 1}"}
+                try:
+                    response = self._client.get(
+                        f"{base}/{path}", headers=ranged, follow_redirects=True
+                    )
+                except httpx2.HTTPError:
+                    return b""
+                # 206 only: a 200 would be the whole file, many GB.
+                return response.content if response.status_code == 206 else b""
+
+            names += mtp_mod.header_tensors(read)
+        return names
 
     def _fetcher(
         self, repo: str, revision: str, name: str, token: str | None

@@ -18,10 +18,11 @@ facts and a function that estimates the GPU memory of a quant.
 import math
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import basalt, fit, magnitude, radiance
+from . import mtp as mtp_mod
 
 GIB = 1024**3
 
@@ -61,7 +62,6 @@ BACKEND_LABELS = {
     **PACK_NAMES,
     "": "vLLM",
 }
-RUN_KINDS = ("run", "mtp")  # the steps that test an option
 SAFETENSORS = "safetensors"  # the "quant" of an option that runs the safetensors weights
 TOKEN_STEP = 8192  # try this many tokens per session less when the system memory is too small
 MIN_BITS = 4  # quants below this lose too much quality to be worth a test
@@ -187,6 +187,7 @@ class Option:
     tokens: int  # tokens per session
     sessions: int
     host_bytes: int = 0  # experts of a MoE model in host memory (slower)
+    mtp: bool = False  # draft with the model's MTP layers
 
     @property
     def label(self) -> str:
@@ -199,14 +200,14 @@ class Option:
         text += f"{self.tokens:,} tokens per session, {self.sessions} sessions"
         if self.host_bytes:
             text += f", {gb_text(self.host_bytes)} of experts in system memory"
+        if self.mtp:
+            text += ", drafting (MTP)"
         return text
 
 
 @dataclass(frozen=True)
 class Step:
-    # download | run | mtp (run the best option again with drafting) | finish (delete the losers,
-    # start the best)
-    kind: str
+    kind: str  # download | run | finish (delete the losers, start the best)
     text: str
     seconds: float = 0.0
     bytes: int = 0  # download: its size
@@ -252,7 +253,7 @@ class Plan:
         Returns:
             The number of run steps.
         """
-        return sum(1 for step in self.steps if step.kind in RUN_KINDS)
+        return sum(1 for step in self.steps if step.kind == "run")
 
     @property
     def summary(self) -> str:
@@ -291,7 +292,8 @@ class _Fit:
     tokens: int
     host_bytes: int
     on_gpu: bool
-    has_mtp: bool = False
+    has_mtp: bool = False  # the engine can draft with it
+    mtp: bool = False  # draft with it
 
 
 def _fit(
@@ -348,6 +350,36 @@ def _fit(
             )
         tokens = max(tokens - TOKEN_STEP, task.min_tokens)
     return _Fit(candidate, tokens, int(in_system(tokens)), False, planned.has_mtp)
+
+
+def _with_mtp(
+    found: _Fit, task: TaskType, facts: Facts, estimate: Estimator, memory: str
+) -> _Fit | None:
+    """Fit a candidate again with drafting (MTP), which needs more GPU memory with llama.cpp.
+
+    Drafting only makes a model faster, so it must not push a model out of the GPU memory.
+
+    Args:
+        found: How the candidate fits without drafting.
+        task: The task type.
+        facts: The server.
+        estimate: Estimates the candidate at a number of tokens per session, without drafting.
+        memory: A key of ``MEMORIES``.
+
+    Returns:
+        The fit, maybe with fewer tokens; None when too little memory is left for drafting.
+    """
+
+    def drafting(candidate: Candidate, tokens: int) -> fit.Estimate:
+        """Return the estimate with the memory for drafting."""
+        planned = estimate(candidate, tokens)
+        extra = fit.LLAMACPP_MTP_BYTES if candidate.engine == "llamacpp" else 0.0
+        return replace(planned, overhead=planned.overhead + extra, mtp=extra)
+
+    again = _fit(found.candidate, task, facts, drafting, memory)
+    if isinstance(again, str) or again.on_gpu != found.on_gpu:
+        return None
+    return replace(again, mtp=True)
 
 
 def choose_quants(fits: list[_Fit], priority: str = "quick") -> list[_Fit]:
@@ -454,6 +486,7 @@ def make_plan(
     estimate: Estimator,
     priority: str = "quick",
     memory: str = "gpu",
+    mtp: bool = False,
 ) -> Plan:
     """Choose the options to test and list the steps.
 
@@ -467,6 +500,7 @@ def make_plan(
         estimate: Estimates a candidate at a number of tokens per session, with the sessions.
         priority: A key of ``PRIORITIES``.
         memory: A key of ``MEMORIES``.
+        mtp: Draft with the MTP layers in each option whose engine and model can (#141).
 
     Returns:
         The plan; without run steps when no option can be tried (``skipped`` says why).
@@ -480,6 +514,7 @@ def make_plan(
     gguf_fits: list[_Fit] = []
     pack_fits: dict[str, list[_Fit]] = {engine: [] for engine in PACK_NAMES}
     vllm_fit: _Fit | None = None
+    no_room: list[Candidate] = []  # candidates without the memory for drafting
     for candidate in candidates:
         if candidate.engine == "vllm" and facts.vendor not in VLLM_VENDORS:
             continue
@@ -498,6 +533,11 @@ def make_plan(
             if bits is not None and bits < MIN_BITS:
                 continue
         found = _fit(candidate, task, facts, estimate, memory)
+        if mtp and isinstance(found, _Fit) and found.has_mtp:
+            drafting = _with_mtp(found, task, facts, estimate, memory)
+            if drafting is None:
+                no_room.append(candidate)
+            found = drafting or found
         if isinstance(found, str):
             skipped.append(f"{_file_name(candidate)}: {found}.")
         elif candidate.engine == "vllm":
@@ -531,6 +571,16 @@ def make_plan(
         skipped.append(
             f"{dropped.candidate.quant}: {gb_text(dropped.candidate.bytes)} does not fit on "
             f"the disk ({gb_text(facts.disk_free)} free)."
+        )
+    skipped += [
+        f"{_file_name(item.candidate)} is tested without drafting (MTP): too little memory is left "
+        "for it."
+        for item in chosen
+        if item.candidate in no_room
+    ]
+    if mtp and chosen and not any(item.has_mtp for item in chosen):
+        skipped.append(
+            "Drafting (MTP) is not used: no engine of the plan can draft with these model files."
         )
     chosen.sort(key=lambda item: (not item.candidate.local, item.candidate.bytes))
     ggufs = [item for item in chosen if item.candidate.engine == "llamacpp"]
@@ -575,6 +625,7 @@ def make_plan(
                 tokens,
                 sessions,
                 item.host_bytes,
+                item.mtp and engine in mtp_mod.ENGINES,
             )
             seconds = run_seconds(option, facts, task)
             steps.append(
@@ -589,26 +640,6 @@ def make_plan(
                     revision=candidate.revision,
                 )
             )
-    drafting = [
-        step.seconds
-        for item in ggufs
-        if item.has_mtp
-        for step in steps
-        if step.option is not None
-        and step.option.engine == "llamacpp"
-        and step.model_file == item.candidate.name
-    ]
-    if drafting:
-        # Which option it is, is known only after the other runs. The time is that of the longest.
-        seconds = max(drafting)
-        steps.append(
-            Step(
-                "mtp",
-                "Run the best option again with drafting (MTP), if it is a llama.cpp option: run "
-                f"{time_text(seconds)}",
-                seconds,
-            )
-        )
     if steps:
         files = [i.candidate for i in chosen if i.candidate.engine != "vllm"]
         # With one quant there is nothing to choose between: it stays, also when it fails.

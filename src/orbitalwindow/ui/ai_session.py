@@ -22,6 +22,20 @@ SHORT_FOR_CODING = (
     f"Coding tools such as OpenCode need a context of at least {CODING_CONTEXT:,} tokens; "
     "choose a smaller model for them."
 )
+NO_DRAFTING = "This model or the AI engine can't draft, so the model runs without it."
+
+
+def show_drafting(switch: ui.switch, note: ui.label, can_draft: bool, model: str) -> None:
+    """Make the drafting switch grey when the model or the engine can't draft (#141).
+
+    Args:
+        switch: The switch; its value (the setting) stays.
+        note: The label that says why it is grey.
+        can_draft: The engine can draft with the model.
+        model: The chosen model; empty without one.
+    """
+    switch.set_enabled(can_draft)
+    note.set_visibility(bool(model) and not can_draft)
 
 
 def session_card(
@@ -77,15 +91,16 @@ def session_card(
                 "model at the same time. With llama.cpp, each session has its own tokens: the "
                 "GPU memory for the tokens is multiplied by the sessions."
             ).classes("text-caption text-grey-7")
-            with ui.column().classes("gap-0") as mtp_box:
+            with ui.column().classes("gap-0"):
                 mtp_in = ui.switch("Drafting (MTP)", value=svc.ai_mtp())
                 ui.label(
                     "The model guesses some tokens before it calculates them. The answers can come "
-                    "faster, or slower: it depends on the server and on the number of sessions. It "
-                    f"needs about {LLAMACPP_MTP_BYTES / GIB:.0f} GB more GPU memory. Autotune "
-                    "tests it for the best option."
+                    "faster, or slower: it depends on the server and on the number of sessions. "
+                    f"llama.cpp needs about {LLAMACPP_MTP_BYTES / GIB:.0f} GB more GPU memory for "
+                    "it. Autotune can test it."
                 ).classes("text-caption text-grey-7")
-            mtp_box.set_visibility(False)
+                mtp_note = ui.label(NO_DRAFTING).classes("text-caption text-grey-7")
+                show_drafting(mtp_in, mtp_note, False, "")
             with ui.row().classes("items-center gap-2 w-full") as share_row:
                 ui.label("GPU memory for the model:")
                 share_in = ui.slider(min=0.1, max=0.95, step=0.05, value=0.9).classes("w-64")
@@ -151,7 +166,7 @@ def session_card(
         """
         if not model_in.value:
             estimate_label.set_text("")
-            mtp_box.set_visibility(False)
+            show_drafting(mtp_in, mtp_note, False, "")
             return
         context = None if suggest or not context_in.value else int(context_in.value)
         wanted = None
@@ -168,7 +183,7 @@ def session_card(
         context_in.set_value(defaults["context"])
         share_in.set_value((wanted and wanted.gpu_share) or defaults["gpu_share"])
         estimate = defaults["estimate"]
-        mtp_box.set_visibility(defaults["can_draft"])
+        show_drafting(mtp_in, mtp_note, defaults["can_draft"], model_in.value)
         text = (
             f"Needs about {estimate.total / GIB:.1f} GB for a {estimate.context:,}-token context. "
             f"{defaults['verdict'].text}"

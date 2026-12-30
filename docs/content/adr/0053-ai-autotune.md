@@ -76,18 +76,30 @@ for a task type and keeps the results, so that an admin can go back to tested se
 - **No list of tested recipes (#99, added 2026-12-25):** OrbitalWindow ships the tools and not the
   results, because models change too fast to keep a list correct. Each server keeps its own results
   in its benchmarks.
-- **Drafting with MTP (#141, added 2026-12-26):** llama.cpp can guess tokens with the MTP layers that
-  some GGUF files have (`--spec-type draft-mtp`). It was faster on some servers and slower on others
-  (#95, #98), so it is a setting (`ai_mtp`), off by default, and not a rule.
-  - The files must have `nextn` tensors. The metadata key is not sufficient: a quant can leave the
-    layers out.
-  - The fit check adds 2 GiB, the largest value that was measured (10 users; the average was 1.3 GiB).
-  - Autotune adds one run: the best option again, with drafting. To test each option with and without
-    it would make the runs of llama.cpp take two times as long. The disadvantage: an option that is
-    the best only with drafting is not found.
-  - Which option that is, is known only during the run. The plan has a step of the kind `mtp`, which
-    becomes a normal run step with the settings of the best option.
-  - vLLM can also use MTP for some models. That is not part of this change.
+- **Drafting with MTP (#141, added 2026-12-26, changed 2026-12-30):** an engine can guess tokens with
+  the MTP layers that some models have. It was faster on some servers and slower on others (#95,
+  #98), so it is a setting (`ai_mtp`), off by default, and not a rule.
+  - It is a request, not a requirement (Martin, on #141). A model or an engine that cannot draft
+    starts without it, and the start does not fail. The AI page then shows the switch in grey.
+  - llama.cpp (`--spec-type draft-mtp`) drafts with each GGUF file that has `nextn` tensors. The
+    metadata key is not sufficient: a quant can leave the layers out.
+  - vLLM (`--speculative-config`) drafts only with the model families that it has code for. The list
+    is in `mtp.py`; compare it with vLLM's `config/speculative.py` when the vLLM version changes. The
+    weights must also have the tensors of the layers. Only on NVIDIA: MTP on the Intel version of
+    vLLM is not tested.
+  - The fit check adds 2 GiB for llama.cpp, the largest value that was measured (10 users; the
+    average was 1.3 GiB). For vLLM it adds nothing: the layers are part of the weights, and vLLM
+    takes its share of the GPU at the start.
+  - Autotune has the switch too. When it is on, each option whose engine and model can draft is tested
+    with it, and the other options without it. An option also runs without it when the 2 GiB would
+    push the model out of the GPU memory. The first version tested only the best option again, with
+    drafting: that did not find an option that is the best only with drafting.
+  - The disadvantage: one run does not show if drafting helps. For that, make a second plan with the
+    switch off, and compare the two on the Benchmarks page.
+  - Each benchmark and each result shows if drafting was on or off. Older benchmarks show off, which is
+    correct: there was no MTP switch before #141. **Load** puts the value back.
+  - The value is that of our switch. Basalt and Radiance have a drafter in the model file, which the
+    switch does not control, so they show off.
 
 ## Consequences
 - An admin gets tested settings for their own server without knowing about engines and quants.

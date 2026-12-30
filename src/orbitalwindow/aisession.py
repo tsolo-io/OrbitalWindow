@@ -26,6 +26,7 @@ import httpx2
 from docker.types import DeviceRequest
 
 from . import basalt, magnitude, radiance
+from . import mtp as mtp_mod
 from .config import Settings
 from .db import Database
 from .dockerstate import member_names
@@ -114,7 +115,7 @@ class SessionRequest:
     revision: str = ""  # the model's commit, kept with the session
     one_slot: bool = False  # Basalt: the model runs one request at a time
     model_files: tuple[str, ...] = ()  # Magnitude, Basalt: every part of the file
-    mtp: bool = False  # llama.cpp: draft with the model's MTP layers (#141)
+    mtp: bool = False  # llama.cpp, vLLM: draft with the model's MTP layers (#141)
     host_pool_mib: int = 0  # Radiance: system memory for experts that do not fit on the GPU
 
 
@@ -260,6 +261,7 @@ def session_spec(
             else []
         )
         + (["--reasoning-parser", request.reasoning_parser] if request.reasoning_parser else [])
+        + (mtp_mod.vllm_command() if request.mtp else [])
         + (
             [
                 "--dtype",
@@ -640,7 +642,7 @@ class SessionChoice:
     model_file: str  # the GGUF file; "" for vLLM
     users: int  # sessions at the same time
     image: str = ""  # the engine image; "" for the one from the settings
-    mtp: bool = False  # llama.cpp: draft with the model's MTP layers
+    mtp: bool = False  # drafts with the model's MTP layers
 
 
 @dataclass(frozen=True)

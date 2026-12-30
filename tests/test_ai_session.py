@@ -508,8 +508,10 @@ def test_benchmark_settings_without_a_gpu_share():
     from orbitalwindow.ui.benchmarks import settings_text
 
     row = {"gpu_index": 0, "context": 40960, "gpu_share": 0.0}
-    assert settings_text(row) == "GPU 0 · 40,960 tokens"
-    assert settings_text(row | {"gpu_share": 0.35}) == "GPU 0 · 40,960 tokens · 35%"
+    assert settings_text(row) == "GPU 0 · 40,960 tokens · drafting (MTP) off"
+    assert settings_text(row | {"gpu_share": 0.35}) == (
+        "GPU 0 · 40,960 tokens · drafting (MTP) off · 35%"
+    )
 
 
 def test_context_typed_in_a_number_field(service, model_on_disk):
@@ -643,3 +645,38 @@ def test_drafting_is_off_until_it_is_set(service, model_on_disk, gguf_on_disk):
     assert [row["mtp"] for row in rows] == [False, False, True]
     changes = service.db.all("SELECT detail FROM audit WHERE action = 'settings.ai_mtp'")
     assert [row["detail"] for row in changes] == ["on", "off", "on"]
+
+
+@pytest.mark.parametrize(("family", "drafts"), [("qwen3_5", True), ("qwen3", False)])
+def test_vllm_session_drafts_only_when_it_can(service, model_on_disk, family, drafts):
+    """The setting is a request: a model that can't draft starts without it."""
+    from test_mtp import QWEN, safetensors
+
+    folder = model_on_disk
+    config = json.loads((folder / "config.json").read_text()) | {"model_type": family}
+    (folder / "config.json").write_text(json.dumps(config))
+    (folder / "model.safetensors").write_bytes(safetensors(QWEN))
+    service.set_ai_mtp("boss", True)
+    assert service.session_defaults("Qwen/Qwen3-0.6B", 8192)["can_draft"] is drafts
+    service.start_ai_session("boss", "Qwen/Qwen3-0.6B", 0, 8192, 0.5)
+    command = service.ai._client.runs[-1][1]["command"]
+    assert ("--speculative-config" in command) is drafts
+    if drafts:
+        options = json.loads(command[command.index("--speculative-config") + 1])
+        assert options == {"method": "mtp", "num_speculative_tokens": 1}
+    assert service.db.scalar("SELECT mtp FROM ai_sessions ORDER BY id DESC LIMIT 1") is drafts
+    assert service.ai_mtp()  # the setting stays
+
+
+def test_the_drafting_switch_is_grey_when_it_can_do_nothing():
+    """The switch keeps its value; the note shows only for a chosen model that can't draft."""
+    from nicegui import Client, ui
+
+    from orbitalwindow.ui.ai_session import show_drafting
+
+    with Client(ui.page("/")):
+        switch, note = ui.switch("Drafting (MTP)", value=True), ui.label("note")
+        for can_draft, model, noted in ((False, "", False), (False, "o/m", True), (True, "o/m", 0)):
+            show_drafting(switch, note, can_draft, model)
+            assert switch.enabled is can_draft and switch.value
+            assert note.visible is bool(noted)
